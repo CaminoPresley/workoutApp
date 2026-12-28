@@ -11,7 +11,7 @@ function watch(page: Page): string[] {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.on("console", (message) => {
-    if (message.type() === "error" && !/ERR_INTERNET_DISCONNECTED|ERR_FAILED/.test(message.text())) errors.push(message.text());
+    if (message.type() === "error" && !/ERR_INTERNET_DISCONNECTED|ERR_FAILED|401/.test(message.text())) errors.push(message.text());
   });
   return errors;
 }
@@ -186,7 +186,7 @@ test("edits made offline are sent when the connection is back", async ({ page, c
   await cell(page, "Bench Press", 1, "Alex").click();
   await page.getByRole("textbox", { name: "Amount", exact: true }).fill("7");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText("Offline");
+  await expect(page.getByRole("alert")).toContainText("Your edits are kept on this device");
   await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("7 reps");
   await context.setOffline(false);
   await saved(page);
@@ -203,4 +203,106 @@ test("the docs open and download with both names", async ({ page }) => {
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Download docs" }).click();
   expect((await downloading).suggestedFilename()).toBe("workout-docs.zip");
+});
+
+test("the same set open on two phones: different parts merge, the same part asks first", async ({ page, context }, info) => {
+  await importRoutine(page, `Conflict ${info.project.name}`);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await cell(page, "Bench Press", 1, "Alex").click();
+  await cell(other, "Bench Press", 1, "Alex").click();
+  await other.getByRole("textbox", { name: "Load", exact: true }).fill("155");
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await saved(other);
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("155 lb", { timeout: 12_000 });
+
+  await page.getByRole("textbox", { name: "Note for Alex" }).fill("felt easy");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("155 lb");
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("felt easy");
+  await saved(page);
+
+  await expect(cell(other, "Bench Press", 1, "Alex")).toContainText("felt easy", { timeout: 12_000 });
+  await cell(page, "Bench Press", 1, "Alex").click();
+  await cell(other, "Bench Press", 1, "Alex").click();
+  await other.getByRole("textbox", { name: "Load", exact: true }).fill("160");
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("160 lb", { timeout: 12_000 });
+  await page.getByRole("textbox", { name: "Load", exact: true }).fill("170");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("changed to 8 reps, 160 lb");
+  await expect(page.getByRole("textbox", { name: "Load", exact: true })).toHaveValue("170");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("170 lb");
+  await saved(page);
+});
+
+test("an expired login keeps the edit through the reload", async ({ page }, info) => {
+  await importRoutine(page, `Signed out ${info.project.name}`);
+  await page.route("**/ops", (route) => route.fulfill({ status: 401, json: { error: "x", problems: [] } }));
+  await cell(page, "Bench Press", 1, "Alex").click();
+  await page.getByRole("textbox", { name: "Amount", exact: true }).fill("11");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("You're signed out");
+  await page.unroute("**/ops");
+  // A home page visit sends it too, not only the routine's own page.
+  await page.goto("/");
+  await page.reload();
+  await page.getByRole("link", { name: `Signed out ${info.project.name}` }).click();
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("11 reps");
+  await saved(page);
+});
+
+test("a preview goes away when the pasted text changes", async ({ page }) => {
+  await start(page);
+  await page.getByRole("link", { name: "Upload a .md file" }).click();
+  await page.getByText("Paste the text instead").click();
+  await page.getByLabel("Routine text").fill(example);
+  await page.getByRole("button", { name: "Check it" }).click();
+  await expect(page.getByRole("button", { name: "Create routine" })).toBeVisible();
+  await page.getByLabel("Routine text").press("End");
+  await page.getByLabel("Routine text").pressSequentially("x");
+  await expect(page.getByRole("button", { name: "Create routine" })).toHaveCount(0);
+});
+
+test("small phones, focus and the undo message", async ({ page }, info) => {
+  test.skip(info.project.name !== "phone");
+  await page.setViewportSize({ width: 320, height: 640 });
+  await importRoutine(page, "Small phone");
+  await fits(page);
+  await cell(page, "Bench Press", 1, "Alex").click();
+  const amount = page.getByRole("textbox", { name: "Amount", exact: true });
+  await amount.fill("120");
+  expect(await amount.evaluate((input: HTMLInputElement) => input.clientWidth - input.scrollWidth)).toBeGreaterThanOrEqual(0);
+  expect((await amount.boundingBox())?.width).toBeGreaterThan(80);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Options for Bench Press" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Bench Press" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("BUTTON");
+  await cell(page, "Plank", 1, "Alex").click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByRole("region").first()).toContainText("Bench Press");
+
+  // A one-week routine can still get a note for its week.
+  await page.getByRole("button", { name: "Options for this routine" }).click();
+  await page.getByRole("button", { name: "Note for the week", exact: true }).click();
+  await page.getByRole("textbox", { name: "Note" }).fill("Deload");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Note for the week: Deload" })).toBeVisible();
+});
+
+test("a redraw under the finger doesn't swallow the tap", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  await importRoutine(page, "Tap");
+  await page.route("**/ops", async (route) => { await new Promise((resolve) => setTimeout(resolve, 400)); await route.continue(); });
+  const add = page.getByRole("region", { name: "Plank" }).getByRole("button", { name: "Add set" });
+  await add.click();
+  await add.hover();
+  await page.mouse.down();
+  await page.waitForTimeout(700);
+  await page.mouse.up();
+  await expect(cell(page, "Plank", 3, "Alex")).toBeVisible();
 });

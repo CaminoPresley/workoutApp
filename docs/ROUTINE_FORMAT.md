@@ -1,6 +1,6 @@
 # Writing a workout routine file
 
-You are writing one Markdown file that a workout app will read. The app is strict: anything missing or misspelled is rejected with a line number. Follow this page exactly.
+You are writing one Markdown file that a workout app will read. The app is strict: anything missing or misspelled is rejected, with the line where the problem is. Follow this page exactly.
 
 This routine is for two people: **Person 1** and **Person 2**.
 
@@ -74,7 +74,7 @@ Write out every week in full. There is no way to say "same as week 1".
 
 Every exercise needs one table. Its columns are `Set`, `Person`, `Amount` and `Load`, in that order. You may add a fifth column, `Note`.
 
-- Sets count up from 1 with none missing.
+- Sets count up from 1 with none missing. The verifier doesn't mind the order of the rows, but list them in order.
 - Every set needs one row for Person 1 and one row for Person 2.
 - Never leave `Amount` or `Load` empty.
 
@@ -82,20 +82,20 @@ Every exercise needs one table. Its columns are `Set`, `Person`, `Amount` and `L
 
 | Write | Meaning |
 |---|---|
-| `8 reps` | Repetitions, whole numbers only |
-| `8-12 reps` | A range, low to high |
-| `1.5 min` | Minutes |
-| `45 sec` | Seconds |
+| `8 reps` | Repetitions, whole numbers from 1 to 999 |
+| `8-12 reps` | A range, low to high. Works for minutes and seconds too |
+| `1.5 min` | Minutes, above 0 and up to 600 |
+| `45 sec` | Seconds, above 0 and up to 3600 |
 | `skip` | This person doesn't do this set. The load must be `none` |
 
 **Load** is one of these:
 
 | Write | Meaning |
 |---|---|
-| `135 lb` | Weight in pounds |
-| `notch 7` | The pin or notch on a machine |
-| `4 in` | Inches of extension |
-| `none` | No load, such as bodyweight |
+| `135 lb` | Weight in pounds, above 0 and up to 2000 |
+| `notch 7` | The pin or notch on a machine, from 0 to 100 |
+| `4 in` | Inches of extension, from 0 to 100 |
+| `none` | No load, such as bodyweight. Never write `0 lb` |
 
 Numbers can have up to two decimals, except reps. Convert kilograms to pounds. For dumbbells, say in a note whether the weight is per hand.
 
@@ -117,7 +117,7 @@ Notes are optional and can go at any level.
 
 | What | Most |
 |---|---|
-| File size | 512 KB |
+| File size | 512 KB. A file just under this with very long notes can still be too large to save, and the verifier says so |
 | Weeks | 52 |
 | Days in a week | 14 |
 | Exercises in a day | 40 |

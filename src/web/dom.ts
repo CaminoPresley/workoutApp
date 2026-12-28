@@ -57,17 +57,50 @@ export function button(label: string | Node[], onClick: () => void, props: Props
 /** Replaces the page content and puts focus back where it was. */
 export function draw(target: HTMLElement, ...children: Child[]): void {
   const active = document.activeElement;
-  const key = active instanceof HTMLElement && target.contains(active) ? active.dataset["key"] : undefined;
+  const keys = active instanceof HTMLElement && target.contains(active) ? nearbyKeys(active) : [];
   const scrolls = new Map<string, number>();
   for (const strip of target.querySelectorAll<HTMLElement>("[data-scroll]")) scrolls.set(strip.dataset["scroll"] ?? "", strip.scrollLeft);
   target.replaceChildren();
   append(target, children);
   for (const strip of target.querySelectorAll<HTMLElement>("[data-scroll]")) strip.scrollLeft = scrolls.get(strip.dataset["scroll"] ?? "") ?? 0;
-  if (key) focusKey(key);
+  focusFirst(keys);
 }
 
-export function focusKey(key: string): void {
-  document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+/** This control, then the ones after it, then the ones before it: where focus goes if it disappears. */
+export function nearbyKeys(from: Element | null): string[] {
+  if (!(from instanceof HTMLElement) || !from.dataset["key"]) return [];
+  const all = [...document.querySelectorAll<HTMLElement>("[data-key]")];
+  const index = all.indexOf(from);
+  return [...all.slice(index), ...all.slice(0, index).reverse()].map((element) => element.dataset["key"] ?? "");
+}
+
+export function focusFirst(keys: readonly string[]): void {
+  for (const key of keys) {
+    const element = document.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    if (element) return element.focus({ preventScroll: true });
+  }
+}
+
+let pressing = false;
+let waiting: (() => void) | null = null;
+const release = (): void => {
+  pressing = false;
+  // The click comes right after the finger lifts, and has to find the button still there.
+  setTimeout(() => {
+    if (pressing) return;
+    const run = waiting;
+    waiting = null;
+    run?.();
+  }, 30);
+};
+addEventListener("pointerdown", () => (pressing = true), true);
+addEventListener("pointerup", release, true);
+addEventListener("pointercancel", release, true);
+
+/** Redraws now, or once the finger is lifted, so a tap is never lost to a redraw under it. */
+export function redraw(run: () => void): void {
+  if (pressing) waiting = run;
+  else run();
 }
 
 let toastTimer = 0;
@@ -75,6 +108,8 @@ let toastTimer = 0;
 export function toast(message: string, action?: { label: string; run: () => void }): void {
   const box = document.getElementById("toast") as HTMLElement;
   const hide = (): void => box.replaceChildren();
+  // Behind an open sheet it couldn't be seen or tapped.
+  (document.querySelector("dialog[open]") ?? document.body).append(box);
   clearTimeout(toastTimer);
   box.replaceChildren(
     h("div", { class: "toast" }, h("span", {}, message), action && button(action.label, () => { hide(); action.run(); }), button([icon("close")], hide, { "aria-label": "Dismiss" })),

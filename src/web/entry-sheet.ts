@@ -1,6 +1,6 @@
 // Editing what one person does in one set.
-import { find, type Op } from "../shared/ops.ts";
-import { checkEntry, LIMITS, type Amount, type AmountUnit, type Entry, type Exercise, type Load, type LoadUnit, type People, type WorkoutSet } from "../shared/verifier.ts";
+import { ChangedError, find, type Op } from "../shared/ops.ts";
+import { checkEntry, formatAmount, formatLoad, LIMITS, type Amount, type AmountUnit, type Entry, type Exercise, type Load, type LoadUnit, type People } from "../shared/verifier.ts";
 import { button, h, icon } from "./dom.ts";
 import { choices, form, openSheet, problemText } from "./sheet.ts";
 import type { RoutineStore } from "./store.ts";
@@ -28,34 +28,42 @@ function stepper(input: HTMLInputElement, step: () => number, what: string): HTM
     button([icon("plus")], () => change(1), { "aria-label": `More ${what}` }));
 }
 
-function numberInput(id: string, value: string): HTMLInputElement {
-  const input = h("input", { id, type: "text", inputmode: "decimal", maxlength: 7, autocomplete: "off", on: { focus: () => input.select() } });
+function numberInput(id: string, label: string, value: string): HTMLInputElement {
+  const input = h("input", { id, type: "text", inputmode: "decimal", maxlength: 7, autocomplete: "off", "aria-label": label, on: { focus: () => input.select() } });
   input.value = value;
   return input;
 }
 
-export function editEntry(store: RoutineStore, exercise: Exercise, set: WorkoutSet, person: 0 | 1, people: People): void {
-  const setIndex = exercise.sets.findIndex((item) => item.id === set.id);
-  const entry = set.entries[person];
-  let amountUnit: AmountUnit = entry.amount.unit;
-  let loadUnit: LoadUnit = entry.load.unit;
+type Person = 0 | 1;
+type Reopen = { draft: Entry; message: string };
+
+export function editEntry(store: RoutineStore, exerciseId: string, setId: string, person: Person, people: People, reopen?: Reopen): void {
+  const exercise = find(store.view, exerciseId)?.node as Exercise | undefined;
+  const setIndex = exercise?.sets.findIndex((item) => item.id === setId) ?? -1;
+  const set = exercise?.sets[setIndex];
+  if (!exercise || !set) return;
+  // What the numbers were when this opened. Saving only changes what is different from this.
+  const was = set.entries[person];
+  const draft = reopen?.draft ?? was;
+  // The sets the choices below refer to, fixed now in case the other person reorders them.
+  const all = exercise.sets.map((item) => item.id);
+  let amountUnit: AmountUnit = draft.amount.unit;
+  let loadUnit: LoadUnit = draft.load.unit;
   let scope: "one" | "later" | "all" = "one";
 
-  openSheet(`${exercise.name}, set ${setIndex + 1}`, (sheet) => {
-    const amount = numberInput("amount", amountUnit === "skip" ? "" : String(entry.amount.value));
-    const to = numberInput("amount-to", entry.amount.to === null ? "" : String(entry.amount.to));
-    const load = numberInput("load", loadUnit === "none" ? "" : String(entry.load.value));
+  const sheet = openSheet(`${exercise.name}, set ${setIndex + 1}`, (sheet) => {
+    const amount = numberInput("amount", "Amount", amountUnit === "skip" ? "" : String(draft.amount.value));
+    const to = numberInput("amount-to", "Top of the range (optional)", draft.amount.to === null ? "" : String(draft.amount.to));
+    const load = numberInput("load", "Load", loadUnit === "none" ? "" : String(draft.load.value));
+    to.placeholder = "–";
     const note = h("input", { id: "entry-note", type: "text", maxlength: LIMITS.note, autocomplete: "off" });
-    note.value = entry.note;
+    note.value = draft.note;
     const both = h("input", { id: "both", type: "checkbox" });
 
     const amountRow = h("div", { class: "number-row" },
-      stepper(amount, () => AMOUNT_STEP[amountUnit], "amount"), h("label", { for: "amount-to", class: "to" }, "to"), to);
+      stepper(amount, () => AMOUNT_STEP[amountUnit], "amount"),
+      h("label", { for: "amount-to", class: "to" }, h("span", {}, "to"), to));
     const loadRow = h("div", { class: "number-row" }, stepper(load, () => LOAD_STEP[loadUnit], "load"));
-    amount.setAttribute("aria-label", "Amount");
-    to.setAttribute("aria-label", "Top of the range (optional)");
-    to.placeholder = "–";
-    load.setAttribute("aria-label", "Load");
     const loadBlock = h("div", { class: "block" });
     const refresh = (): void => {
       amountRow.hidden = amountUnit === "skip";
@@ -78,21 +86,30 @@ export function editEntry(store: RoutineStore, exercise: Exercise, set: WorkoutS
       if (Number.isNaN(typed.load.value)) return sheet.fail("Enter the load as a number, with at most two decimals.");
       const checked = checkEntry(typed);
       if (!checked.ok) return sheet.fail(problemText(checked.problems));
-      // Look the sets up again: the other person may have changed them while this was open.
-      const latest = find(store.view, exercise.id)?.node;
-      const all = latest && "sets" in latest ? latest.sets : [];
-      const position = all.findIndex((item) => item.id === set.id);
-      if (position === -1) return sheet.fail("This set was deleted.");
-      const sets = scope === "all" ? all : scope === "later" ? all.slice(position) : all.slice(position, position + 1);
-      const targets = both.checked ? ([0, 1] as const) : [person];
-      const ops: Op[] = sets.flatMap((item) => targets.map((who): Op => {
-        // A note belongs to the one set it was written for, so other sets keep their own.
-        const same = item.id === set.id && who === person;
-        return { type: "entry", id: item.id, person: who, entry: { ...checked.value, note: same ? checked.value.note : item.entries[who].note } };
-      }));
+      const entry = checked.value;
+
+      const latest = find(store.view, exerciseId)?.node as Exercise | undefined;
+      const now = latest?.sets.find((item) => item.id === setId)?.entries[person];
+      if (!latest || !now) return sheet.fail("This set was deleted.");
+      const wanted = scope === "all" ? all : scope === "later" ? all.slice(setIndex) : [setId];
+      const ops: Op[] = latest.sets.filter((item) => wanted.includes(item.id)).flatMap((item) =>
+        (both.checked ? ([0, 1] as const) : [person]).map((who): Op => {
+          if (item.id === setId && who === person) return { type: "entry", id: item.id, person: who, was, entry };
+          // Only the numbers are copied. Every other set keeps its own note.
+          const current = item.entries[who];
+          return { type: "entry", id: item.id, person: who, was: current, entry: { ...entry, note: current.note } };
+        }));
       const problem = store.edit(...ops);
-      if (problem) sheet.fail(problem);
-      else sheet.close();
+      if (!problem) return sheet.close();
+      if (problem !== ChangedError.text) return sheet.fail(problem);
+      // Show the other person's change next to what was typed, and let this person decide.
+      const pick = <K extends keyof Entry>(key: K): Entry[K] => (JSON.stringify(entry[key]) === JSON.stringify(was[key]) ? now[key] : entry[key]);
+      const other = `${formatAmount(now.amount)}, ${formatLoad(now.load)}${now.note ? `, "${now.note}"` : ""}`;
+      sheet.close();
+      editEntry(store, exerciseId, setId, person, people, {
+        draft: { amount: pick("amount"), load: pick("load"), note: pick("note") },
+        message: `This set was changed to ${other} while you had it open. Save again to use what you see here instead.`,
+      });
     };
 
     return [
@@ -105,4 +122,5 @@ export function editEntry(store: RoutineStore, exercise: Exercise, set: WorkoutS
         h("label", { class: "check", for: "both" }, both, `Also set ${people[person === 0 ? 1 : 0]} to these numbers`)),
     ];
   });
+  if (reopen) sheet.fail(reopen.message);
 }

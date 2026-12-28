@@ -131,9 +131,9 @@ form .primary { margin-top: 10px; }
 .choices input:checked + span { background: var(--ink); color: var(--ground); }
 .choices input:focus-visible + span { outline: 3px solid var(--blue); outline-offset: 2px; }
 .number-row { display: flex; align-items: center; gap: 10px; }
-.number-row > input { width: 84px; flex: none; }
 .number-row input[type="text"] { min-height: 60px; text-align: center; font: 600 2rem/1 var(--display); }
-.to { color: var(--soft); font-weight: 400; }
+.to { display: flex; align-items: center; gap: 10px; color: var(--soft); font-weight: 400; }
+.to input { width: 84px; }
 .stepper { flex: 1; display: grid; grid-template-columns: 60px 1fr 60px; gap: 6px; }
 .stepper button { padding: 0; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 48px; font-weight: 400; }
@@ -176,6 +176,13 @@ form .primary { margin-top: 10px; }
 .toast button { background: none; color: inherit; padding: 8px 12px; flex: none; }
 .toast button:focus-visible { outline-color: var(--ground); outline-offset: -4px; }
 
+@media (max-width: 379px) {
+  .number-row { flex-wrap: wrap; }
+  .stepper { flex-basis: 100%; }
+  .to { flex: 1; }
+  .to input { flex: 1; }
+  .choices span { font-size: 0.875rem; }
+}
 @media (min-width: 640px) {
   :root { --gutter: 32px; }
   .sheet { width: 480px; margin: auto; border-radius: 16px; }

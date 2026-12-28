@@ -1,6 +1,6 @@
 // The smaller pages: the list of routines, uploading a file, the docs and the names.
 import type { State } from "../shared/api.ts";
-import { checkPeople, describeProblem, LIMITS, readMarkdown, type People, type Problem, type Routine } from "../shared/verifier.ts";
+import { checkPeople, describeProblem, LIMITS, newId, readMarkdown, type People, type Problem, type Routine } from "../shared/verifier.ts";
 import { client, errorText } from "./client.ts";
 import { docsZip, FOLDER, loadDocs } from "./docs-files.ts";
 import { button, copyText, download, draw, h, icon, plural, toast } from "./dom.ts";
@@ -19,8 +19,8 @@ function ago(time: number): string {
 
 // ---------------------------------------------------------------- names
 
-function namesForm(current: readonly [string, string], label: string, done: (state: State) => void, fail: (message: string) => void): HTMLFormElement {
-  const inputs = current.map((name, index) => {
+function namesForm(current: People | null, labels: People, label: string, done: (state: State) => void, fail: (message: string) => void): HTMLFormElement {
+  const inputs = (current ?? ["", ""]).map((name, index) => {
     const input = h("input", { id: `name-${index}`, type: "text", maxlength: LIMITS.person, autocomplete: "off" });
     input.value = name;
     return input;
@@ -28,12 +28,14 @@ function namesForm(current: readonly [string, string], label: string, done: (sta
   return form(async () => {
     const names = checkPeople(inputs.map((input) => input.value));
     if (!names.ok) return fail(problemText(names.problems));
+    const [first, second] = names.value;
+    if (current && first === current[1] && second === current[0]) return fail("This only swaps the names. Each color's numbers stay where they are, so they would belong to the wrong person.");
     try {
-      done(await client.setPeople(names.value));
+      done(await client.setPeople(current, names.value));
     } catch (error) {
       fail(errorText(error));
     }
-  }, label, h("label", { for: "name-0" }, "You"), inputs[0] as Node, h("label", { for: "name-1" }, "Your workout partner"), inputs[1] as Node);
+  }, label, h("label", { for: "name-0" }, labels[0]), inputs[0] as Node, h("label", { for: "name-1" }, labels[1]), inputs[1] as Node);
 }
 
 export function welcomePage(main: HTMLElement, done: (state: State) => void): void {
@@ -42,27 +44,32 @@ export function welcomePage(main: HTMLElement, done: (state: State) => void): vo
     h("section", { class: "welcome" },
       h("h1", {}, "Who's working out?"),
       h("p", {}, "Every set has numbers for both of you. You can change the names later."),
-      namesForm(["", ""], "Continue", done, (message) => { error.textContent = message; error.hidden = false; }),
+      namesForm(null, ["You", "Your workout partner"], "Continue", done, (message) => { error.textContent = message; error.hidden = false; }),
       error));
 }
 
 function editNames(people: People, done: (state: State) => void): void {
-  openSheet("Names", (sheet) => [namesForm(people, "Save", (state) => { sheet.close(); done(state); }, sheet.fail)]);
+  openSheet("Names", (sheet) => [
+    h("p", { class: "hint" }, "This changes what each person is called. It doesn't move their numbers."),
+    namesForm(people, ["Name in blue", "Name in red"], "Save", (state) => { sheet.close(); done(state); }, sheet.fail),
+  ]);
 }
 
 // ---------------------------------------------------------------- list
 
 export function homePage(main: HTMLElement, state: State & { people: [string, string] }, changed: (state: State) => void): void {
   const { people, routines } = state;
-  const create = (): void =>
+  const create = (): void => {
+    const id = newId();
     askText({ title: "New routine", label: "Name", value: "", max: LIMITS.name, save: "Create routine" }, async (name) => {
       try {
-        location.hash = `#/r/${(await client.create(name)).routine.id}`;
+        location.hash = `#/r/${(await client.create(id, name)).routine.id}`;
         return null;
       } catch (error) {
         return errorText(error);
       }
     });
+  };
   draw(main,
     h("header", { class: "home-title" },
       h("h1", {}, "Routines"),
@@ -115,7 +122,7 @@ export async function docsPage(main: HTMLElement, people: People, isCurrent: () 
 
 export function importPage(main: HTMLElement, people: People): void {
   const result = h("div", { "aria-live": "polite" });
-  const text = h("textarea", { id: "paste", rows: 6, spellcheck: "false", autocomplete: "off" });
+  const text = h("textarea", { id: "paste", rows: 6, spellcheck: "false", autocomplete: "off", on: { input: () => result.replaceChildren() } });
 
   const showProblems = (problems: readonly Problem[]): void => {
     const lines = problems.map(describeProblem);
@@ -130,7 +137,7 @@ export function importPage(main: HTMLElement, people: People): void {
     const create = button("Create routine", async () => {
       create.disabled = true;
       try {
-        location.hash = `#/r/${(await client.import(markdown)).routine.id}`;
+        location.hash = `#/r/${(await client.import(routine.id, markdown)).routine.id}`;
       } catch (error) {
         create.disabled = false;
         toast(errorText(error));

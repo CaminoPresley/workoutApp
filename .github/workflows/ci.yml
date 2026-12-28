@@ -12,6 +12,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  fork:
+    # A skipped job counts as passed on GitHub, so a fork's pull request has to fail on purpose.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::error::Pull requests from forks aren't tested automatically." && exit 1
+
   check:
     # The repo is public. Code from other people's forks doesn't run here.
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository

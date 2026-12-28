@@ -1,8 +1,8 @@
 // One routine: pick a week and a day, then read or edit its exercises.
-import { cloneNode, find, type AnyNode, type Op } from "../shared/ops.ts";
-import { LIMITS, newId, writeMarkdown, type Day, type Entry, type Exercise, type People, type Week, type WorkoutSet } from "../shared/verifier.ts";
+import { ChangedError, cloneNode, find, type AnyNode, type Op } from "../shared/ops.ts";
+import { LIMITS, newId, readMarkdown, writeMarkdown, type Day, type Entry, type Exercise, type People, type Week, type WorkoutSet } from "../shared/verifier.ts";
 import { ApiError, client, errorText } from "./client.ts";
-import { button, download, draw, h, icon, toast } from "./dom.ts";
+import { button, download, draw, h, icon, redraw, toast } from "./dom.ts";
 import { editEntry } from "./entry-sheet.ts";
 import { askText, confirmSheet, form, openSheet } from "./sheet.ts";
 import type { RoutineStore } from "./store.ts";
@@ -10,8 +10,8 @@ import type { RoutineStore } from "./store.ts";
 const STATUS = {
   saved: "Saved",
   saving: "Saving…",
-  offline: "Offline. Your edits are kept here and will be sent when you're back.",
-  "signed-out": "You're signed out. Reload the page to sign in.",
+  offline: "Can't reach the site. Your edits are kept on this device and will be sent when it's back.",
+  "signed-out": "You're signed out. Your edits are kept on this device. Reload to sign in and send them.",
   deleted: "This routine was deleted.",
 } as const;
 
@@ -32,30 +32,48 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
     dayId = day?.id ?? "";
     localStorage.setItem(memory, `${weekId}/${dayId}`);
     render();
+    showCurrentTabs();
+  };
+  const showCurrentTabs = (): void => {
+    for (const tab of main.querySelectorAll('.strip [aria-current="true"]')) tab.scrollIntoView({ block: "nearest", inline: "center" });
   };
 
   // ------------------------------------------------------------ menus
 
+  /** Saves text. If the other person changed it meanwhile, shows theirs and lets a second save replace it. */
+  const saveText = (id: string, field: "name" | "note", opened: string): ((value: string) => string | null) => {
+    let was = opened;
+    return (value) => {
+      const problem = store.edit({ type: "text", id, field, was, value });
+      if (problem !== ChangedError.text) return problem;
+      const target: { name?: string; note: string } | undefined = id === store.view.id ? store.view : find(store.view, id)?.node;
+      was = target?.[field] ?? "";
+      return was === "" ? "Someone else removed this while you had it open. Save again to put yours in." : `Someone else changed this to "${was}" while you had it open. Save again to replace it with yours.`;
+    };
+  };
+
   const editNote = (id: string, note: string, what: string): void =>
-    askText({ title: `Note for ${what}`, label: "Note", value: note, max: LIMITS.note, multiline: true, hint: "Leave it empty to remove the note." }, (value) =>
-      store.edit({ type: "text", id, field: "note", value }));
+    askText({ title: `Note for ${what}`, label: "Note", value: note, max: LIMITS.note, multiline: true, hint: "Leave it empty to remove the note." }, saveText(id, "note", note));
 
   const rename = (id: string, name: string, what: string): void =>
-    askText({ title: `Rename ${what}`, label: "Name", value: name, max: LIMITS.name }, (value) => store.edit({ type: "text", id, field: "name", value }));
+    askText({ title: `Rename ${what}`, label: "Name", value: name, max: LIMITS.name }, saveText(id, "name", name));
 
-  const remove = (id: string, what: string): void => {
+  const remove = async (id: string, what: string): Promise<void> => {
+    // Undo puts this copy back, so it must include what the other person just changed.
+    await store.refresh();
     const found = find(store.view, id);
     if (!found) return;
-    const { kind, node, index, parentId } = found;
+    const { kind, node, siblings, index, parentId } = found;
     if (kind === "week" && store.view.weeks.length === 1) return toast("A routine needs at least one week.");
-    if (edit({ type: "remove", id })) toast(`Deleted ${what}.`, { label: "Undo", run: () => void edit({ type: "insert", parentId, index, kind, node }) });
+    const before = siblings[index + 1]?.id ?? null;
+    if (edit({ type: "remove", id })) toast(`Deleted ${what}.`, { label: "Undo", run: () => void edit({ type: "insert", parentId, before, kind, node }) });
   };
 
   const duplicate = (id: string): AnyNode | null => {
     const found = find(store.view, id);
     if (!found) return null;
     const node = cloneNode(found.node);
-    return edit({ type: "insert", parentId: found.parentId, index: found.index + 1, kind: found.kind, node }) ? node : null;
+    return edit({ type: "insert", parentId: found.parentId, before: found.siblings[found.index + 1]?.id ?? null, kind: found.kind, node }) ? node : null;
   };
 
   /** The "more" menu shared by weeks, days, exercises and sets. */
@@ -72,7 +90,8 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
       };
       const move = (by: number): void => {
         const found = find(store.view, id);
-        if (found) edit({ type: "move", id, index: found.index + by });
+        const before = found?.siblings[found.index + (by < 0 ? -1 : 2)]?.id ?? null;
+        if (found) edit({ type: "move", id, before });
         refresh();
       };
       refresh();
@@ -86,7 +105,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
             else if (copy && "exercises" in copy) go(currentWeek(), copy);
           }),
           h("div", { class: "row" }, back, forward),
-          item("Delete", () => remove(id, what), true)),
+          item("Delete", () => void remove(id, what), true)),
       ];
     });
   };
@@ -94,7 +113,8 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
   const currentWeek = (): Week | undefined => store.view.weeks.find((week) => week.id === weekId) ?? store.view.weeks[0];
 
   const routineMenu = (): void => {
-    const { id, name, note } = store.view;
+    const { id, name, note, weeks } = store.view;
+    const onlyWeek = weeks.length === 1 ? weeks[0] : undefined;
     openSheet("Routine", (sheet) => {
       const item = (label: string, run: () => void, danger = false): HTMLElement =>
         button(label, () => { sheet.close(); run(); }, { class: danger ? "menu-item danger-text" : "menu-item" });
@@ -102,10 +122,14 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
         h("div", { class: "menu" },
           item("Rename", () => rename(id, name, "routine")),
           item("Note", () => editNote(id, note, "the routine")),
+          onlyWeek ? item("Note for the week", () => editNote(onlyWeek.id, onlyWeek.note, "the week")) : null,
           item("Add a week", addWeek),
           item("Download as .md", () => {
             const file = name.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").toLowerCase() || "routine";
-            download(`${file}.md`, writeMarkdown(store.view, people), "text/markdown");
+            const text = writeMarkdown(store.view, people);
+            download(`${file}.md`, text, "text/markdown");
+            const check = readMarkdown(text, people);
+            if (!check.ok) toast(`Downloaded, but this file can't be uploaded again yet. ${check.problems[0]?.where}: ${check.problems[0]?.message}`);
           }),
           item("Delete routine", () =>
             confirmSheet(`Delete ${name}?`, "This deletes every week in it, for both of you. It can't be undone.", "Delete routine", async () => {
@@ -128,7 +152,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
     const { id, weeks } = store.view;
     const last = weeks.at(-1);
     const insert = (node: Week): void => {
-      if (edit({ type: "insert", parentId: id, index: weeks.length, kind: "week", node })) go(node, node.days[0]);
+      if (edit({ type: "insert", parentId: id, before: null, kind: "week", node })) go(node, node.days[0]);
     };
     openSheet("Add a week", (sheet) => [
       h("div", { class: "menu" },
@@ -140,7 +164,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
   const addDay = (week: Week): void =>
     askText({ title: "Add a day", label: "Name, such as Push or Monday", value: "", max: LIMITS.name, save: "Add day" }, (name) => {
       const node: Day = { id: newId(), name, note: "", exercises: [] };
-      const problem = store.edit({ type: "insert", parentId: week.id, index: week.days.length, kind: "day", node });
+      const problem = store.edit({ type: "insert", parentId: week.id, before: null, kind: "day", node });
       if (!problem) go(week, node);
       return problem;
     });
@@ -155,7 +179,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
           const sets = /^\d{1,2}$/.test(count.value.trim()) ? Number(count.value) : 0;
           if (sets < 1 || sets > LIMITS.sets) return sheet.fail(`Enter between 1 and ${LIMITS.sets} sets.`);
           const node: Exercise = { id: newId(), name: name.value, note: "", sets: Array.from({ length: sets }, blankSet) };
-          const problem = store.edit({ type: "insert", parentId: day.id, index: LIMITS.exercises, kind: "exercise", node });
+          const problem = store.edit({ type: "insert", parentId: day.id, before: null, kind: "exercise", node });
           if (problem) sheet.fail(problem);
           else sheet.close();
         }, "Add exercise", h("label", { for: "exercise-name" }, "Name"), name, h("label", { for: "set-count" }, "Sets"), count),
@@ -168,7 +192,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
     const node = last ? cloneNode(last) : blankSet();
     node.note = "";
     for (const entry of node.entries) entry.note = "";
-    edit({ type: "insert", parentId: exercise.id, index: exercise.sets.length, kind: "set", node });
+    edit({ type: "insert", parentId: exercise.id, before: null, kind: "set", node });
   };
 
   // ------------------------------------------------------------ drawing
@@ -188,7 +212,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
           : h("span", {}, h("b", {}, `${load.value}`), ` ${load.unit}`),
         ];
     return h("td", {}, h("button",
-      { type: "button", class: `cell cell-${person}`, key: `entry-${set.id}-${person}`, on: { click: () => editEntry(store, exercise, set, person, people) } },
+      { type: "button", class: `cell cell-${person}`, key: `entry-${set.id}-${person}`, on: { click: () => editEntry(store, exercise.id, set.id, person, people) } },
       h("span", { class: "visually-hidden" }, `Set ${index + 1}, ${people[person]}: `),
       h("span", { class: "numbers" }, ...parts),
       note ? h("small", {}, note) : null));
@@ -271,6 +295,6 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
   }
 
   render();
-  main.querySelectorAll<HTMLElement>('.strip [aria-current="true"]').forEach((tab) => tab.scrollIntoView({ block: "nearest", inline: "center" }));
-  store.open(render, toast);
+  showCurrentTabs();
+  store.open(() => redraw(render));
 }

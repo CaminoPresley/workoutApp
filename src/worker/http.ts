@@ -103,8 +103,8 @@ export async function readText(request: Request, type: string, maxBytes: number)
   }
 }
 
-/** Reads a JSON object that must have exactly one field, and returns that field unchecked. */
-export async function readField(request: Request, field: string, maxBytes: number): Promise<unknown> {
+/** Reads a JSON object that must have exactly these fields, and returns them unchecked. */
+export async function readFields<K extends string>(request: Request, fields: readonly K[], maxBytes: number): Promise<Record<K, unknown>> {
   const text = await readText(request, "application/json", maxBytes);
   let body: unknown;
   try {
@@ -112,8 +112,8 @@ export async function readField(request: Request, field: string, maxBytes: numbe
   } catch {
     throw new HttpError(400, "This is not valid JSON.");
   }
-  if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length !== 1 || !Object.hasOwn(body, field)) {
-    throw new HttpError(400, `This must be an object with only "${field}".`);
+  if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length !== fields.length || !fields.every((field) => Object.hasOwn(body, field))) {
+    throw new HttpError(400, `This must be an object with only: ${fields.join(", ")}.`);
   }
-  return (body as Record<string, unknown>)[field];
+  return body as Record<K, unknown>;
 }

@@ -5,7 +5,7 @@ A shared workout plan for two people. It does what a notes app does, but it's ea
 - **Structure:** routine, week, day, exercise, set. Each set has its own numbers for each person: reps, minutes or seconds, plus pounds, a notch, inches of extension, or nothing.
 - **Notes** at every level, down to one person's set.
 - **AI import:** download the docs, give the folder to your AI, and upload the `.md` file it writes. The folder holds the format guide and a verifier that the AI can run on its own work.
-- **Editing together:** both people can edit at the same time. Edits made while offline are sent when the connection is back, as long as the page stays open.
+- **Editing together:** both people can edit at the same time. If both change the same number, the second person is told instead of overwriting it. Edits made while offline are kept on the device and sent when the connection is back.
 
 It is only a plan. It doesn't log what you did.
 
@@ -65,4 +65,5 @@ Nothing here deploys by itself.
    | `ALLOWED_EMAILS` | The two emails, separated by a comma |
 
 5. Run `npm run build`, then `npx wrangler deploy`.
+   The free Workers plan allows 10 ms of processor time per request. That should be enough for normal routines, but it hasn't been measured on Cloudflare. If editing a very long routine keeps saying the site can't be reached, check the Worker's logs for `exceededCpu`.
 6. Add the domain to the Worker in the Cloudflare dashboard, not in `wrangler.jsonc`. A domain in that file makes the local server refuse requests.

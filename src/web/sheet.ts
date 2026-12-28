@@ -1,13 +1,12 @@
 // The panel that slides up for editing. It uses the browser's own <dialog>, which handles
 // Escape, focus and the backdrop.
 import type { Problem } from "../shared/verifier.ts";
-import { button, focusKey, h, icon } from "./dom.ts";
+import { button, focusFirst, h, icon, nearbyKeys } from "./dom.ts";
 
 export type Sheet = { close: () => void; fail: (message: string) => void };
 
 export function openSheet(title: string, build: (sheet: Sheet) => Node[]): Sheet {
-  const active = document.activeElement;
-  const key = active instanceof HTMLElement ? active.dataset["key"] : undefined;
+  const keys = nearbyKeys(document.activeElement);
   const error = h("p", { class: "error", role: "alert", hidden: true });
   const heading = h("h2", { id: "sheet-title" }, title);
   const dialog = h("dialog", { class: "sheet", "aria-labelledby": "sheet-title" });
@@ -29,8 +28,10 @@ export function openSheet(title: string, build: (sheet: Sheet) => Node[]): Sheet
     if (event.target === dialog && pressedBackdrop) dialog.close();
   });
   dialog.addEventListener("close", () => {
+    const toast = dialog.querySelector("#toast");
+    if (toast) document.body.append(toast);
     dialog.remove();
-    if (key) focusKey(key);
+    if (!document.querySelector("dialog[open]")) focusFirst(keys);
   });
   document.body.append(dialog);
   dialog.showModal();

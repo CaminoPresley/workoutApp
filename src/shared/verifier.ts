@@ -58,40 +58,26 @@ export function newId(): string {
   return id;
 }
 
-/** Characters that are invisible or reorder text. The joiner used inside emoji is allowed. */
-function isHiddenCharacter(code: number): boolean {
-  return (
-    (code < 0x20 && code !== 0x0a) ||
-    (code >= 0x7f && code <= 0x9f) ||
-    code === 0xad ||
-    code === 0x34f ||
-    code === 0x61c ||
-    code === 0x115f ||
-    code === 0x1160 ||
-    code === 0x3164 ||
-    code === 0xffa0 ||
-    (code >= 0x180b && code <= 0x180e) ||
-    code === 0x200b ||
-    code === 0x200c ||
-    code === 0x200e ||
-    code === 0x200f ||
-    (code >= 0x2028 && code <= 0x202e) ||
-    (code >= 0x2060 && code <= 0x206f) ||
-    (code >= 0xd800 && code <= 0xdfff) ||
-    (code >= 0xfdd0 && code <= 0xfdef) ||
-    code === 0xfeff ||
-    (code >= 0xfff0 && code <= 0xfffb) ||
-    (code & 0xfffe) === 0xfffe ||
-    (code >= 0xe0000 && code <= 0xe0fff)
-  );
-}
+/**
+ * Characters that are invisible, reorder text or have no meaning. The joiner used inside emoji
+ * (U+200D) is allowed.
+ */
+const HIDDEN =
+  /(?![\n\u200d])[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Noncharacter_Code_Point}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\uffa0\ufff0-\ufff8]|[\u{e0000}-\u{e0fff}]/u;
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const PLAIN = /^[ -~\n]*$/;
 
 function findHiddenCharacter(text: string): string | null {
-  for (const char of text) {
-    const code = char.codePointAt(0) as number;
-    if (isHiddenCharacter(code)) return `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
-  }
-  return null;
+  if (PLAIN.test(text)) return null;
+  const code = HIDDEN.exec(text)?.[0].codePointAt(0);
+  return code === undefined ? null : `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+/** What is wrong with the characters of a text that isn't empty, or null. */
+function characterProblem(text: string): string | null {
+  const hidden = findHiddenCharacter(text);
+  if (hidden) return `has a hidden character (${hidden}). Remove it`;
+  return VISIBLE.test(text) ? null : "has nothing visible in it";
 }
 
 type TextCheck = { value: string; problem: string | null };
@@ -104,14 +90,13 @@ export function checkName(input: unknown, max: number = LIMITS.name): TextCheck 
   if (value === "") return { value, problem: "is empty" };
   if (value.length > max) return { value, problem: `is longer than ${max} characters` };
   if (value.includes("\n")) return { value, problem: "must be a single line" };
-  const hidden = findHiddenCharacter(value);
-  if (hidden) return { value, problem: `has a hidden character (${hidden}). Remove it` };
-  return { value, problem: null };
+  return { value, problem: characterProblem(value) };
 }
 
 /** A note. May be empty. Blank lines are dropped so a note survives export and import unchanged. */
 export function checkNote(input: unknown, multiline = true): TextCheck {
   if (typeof input !== "string") return { value: "", problem: "must be text" };
+  if (input === "") return { value: "", problem: null };
   if (input.length > LIMITS.note * 4) return { value: "", problem: `is longer than ${LIMITS.note} characters` };
   const value = input
     .normalize("NFC")
@@ -123,9 +108,7 @@ export function checkNote(input: unknown, multiline = true): TextCheck {
     .join("\n");
   if (value.length > LIMITS.note) return { value, problem: `is longer than ${LIMITS.note} characters` };
   if (!multiline && value.includes("\n")) return { value, problem: "must be a single line" };
-  const hidden = findHiddenCharacter(value);
-  if (hidden) return { value, problem: `has a hidden character (${hidden}). Remove it` };
-  return { value, problem: null };
+  return { value, problem: value === "" ? null : characterProblem(value) };
 }
 
 export function checkPeople(input: unknown): Result<[string, string]> {
@@ -158,7 +141,7 @@ const AMOUNT_MAX = { reps: 999, min: 600, sec: 3600 } as const;
 const LOAD_MAX = { lb: 2000, notch: 100, in: 100 } as const;
 
 function hasTwoDecimals(value: number): boolean {
-  return Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
+  return Number(value.toFixed(2)) === value;
 }
 
 function amountProblem(amount: Amount): string | null {
@@ -214,7 +197,7 @@ export function parseLoad(text: string): { value: Load } | { problem: string } {
 export function formatAmount(amount: Amount): string {
   if (amount.unit === "skip") return "skip";
   const number = amount.to === null ? `${amount.value}` : `${amount.value}-${amount.to}`;
-  return `${number} ${amount.unit}`;
+  return `${number} ${amount.unit === "reps" && number === "1" ? "rep" : amount.unit}`;
 }
 
 export function formatLoad(load: Load): string {
@@ -395,7 +378,9 @@ export function checkRoutine(input: unknown, mode: Mode): Result<Routine> {
   const checker = new Checker(mode);
   const result = finish(checker.routine(input), checker.report);
   // Checked here so the browser can say so before the server refuses it.
-  if (result.ok && new TextEncoder().encode(JSON.stringify(result.value)).length > LIMITS.docBytes) {
+  const doc = result.ok ? JSON.stringify(result.value) : "";
+  // No character takes more than three bytes per unit of length, so most routines need no counting.
+  if (doc.length * 3 > LIMITS.docBytes && new TextEncoder().encode(doc).length > LIMITS.docBytes) {
     checker.report.add("Routine", "This routine is too large to save. Shorten the notes or split it into two routines.");
     return { ok: false, problems: checker.report.problems };
   }
@@ -471,6 +456,7 @@ class FileReader {
   private routineLine = 1;
   private weekLine = 1;
   private dayLine = 1;
+  private totalSets = 0;
   private lineNumber = 0;
 
   constructor(people: People) {
@@ -563,6 +549,7 @@ class FileReader {
     this.weekLine = this.lineNumber;
     this.week = { id: newId(), note: "", days: [] };
     this.routine.weeks.push(this.week);
+    this.limit(this.routine.weeks.length, LIMITS.weeks, "weeks in a routine");
     const number = /^week ?(\d{1,3})$/i.exec(text);
     if (!number) this.fail(`Write a week heading as just its number, like "${example}". Put anything else in a note.`);
     else if (Number(number[1]) !== this.routine.weeks.length) this.fail(`This should be Week ${this.routine.weeks.length}. Weeks must count up from 1 with none missing.`);
@@ -580,6 +567,7 @@ class FileReader {
     }
     this.day = { id: newId(), name, note: "", exercises: [] };
     this.week.days.push(this.day);
+    this.limit(this.week.days.length, LIMITS.days, "days in a week");
   }
 
   private startExercise(name: string): void {
@@ -587,7 +575,13 @@ class FileReader {
     this.closeExercise();
     const target: Exercise = { id: newId(), name, note: "", sets: [] };
     this.day.exercises.push(target);
+    this.limit(this.day.exercises.length, LIMITS.exercises, "exercises in a day");
     this.exercise = { target, line: this.lineNumber, table: "none", hasNoteColumn: false, sets: new Map(), setNotes: new Map() };
+  }
+
+  /** Reported once, at the first heading that goes over. */
+  private limit(count: number, max: number, what: string): void {
+    if (count === max + 1) this.fail(`Too many: the most allowed is ${max} ${what}.`);
   }
 
   private note(line: string): void {
@@ -620,8 +614,8 @@ class FileReader {
     if (!cells) return this.fail("This table row must end with a |.");
 
     if (open.table === "none") {
-      const header = cells.map((cell) => cell.toLowerCase()).join("|");
-      if (header !== "set|person|amount|load" && header !== "set|person|amount|load|note") {
+      const columns = ["set", "person", "amount", "load", "note"];
+      if (cells.length < 4 || cells.length > 5 || !cells.every((cell, index) => cell.toLowerCase() === columns[index])) {
         open.table = "broken";
         return this.fail(`The table must start with ${TABLE_HEADER} (a Note column may be added at the end).`);
       }
@@ -654,6 +648,7 @@ class FileReader {
     if (!set) {
       set = { line: this.lineNumber, entries: [null, null], seen: [false, false] };
       open.sets.set(number, set);
+      this.limit(++this.totalSets, LIMITS.totalSets, "sets in the whole file");
     }
     if (set.seen[person]) return this.fail(`Set ${number}: ${who} is listed twice.`);
     set.seen[person] = true;
@@ -723,6 +718,12 @@ export function readMarkdown(text: string, people: People): Result<Routine> {
 // ---------------------------------------------------------------- writing a .md file
 
 export function writeMarkdown(routine: Routine, people: People): string {
+  const text = write(routine, people, " ");
+  // A very large routine only fits within the file limit without the spacing.
+  return new TextEncoder().encode(text).length > LIMITS.fileBytes ? write(routine, people, "") : text;
+}
+
+function write(routine: Routine, people: People, gap: "" | " "): string {
   const out: string[] = [VERSION_LINE, `# Routine: ${routine.name}`];
   const notes = (note: string, label = "Note"): void => {
     if (note) for (const line of note.split("\n")) out.push(`> ${label}: ${line}`);
@@ -740,12 +741,13 @@ export function writeMarkdown(routine: Routine, people: People): string {
         notes(exercise.note);
         for (const [index, set] of exercise.sets.entries()) notes(set.note, `Set ${index + 1} note`);
         const withNotes = exercise.sets.some((set) => set.entries.some((entry) => entry.note !== ""));
-        out.push("", withNotes ? `${TABLE_HEADER} Note |` : TABLE_HEADER, withNotes ? "|---|---|---|---|---|" : "|---|---|---|---|");
+        const row = (...cells: string[]): string => `|${cells.map((text) => `${gap}${text}${gap}`).join("|")}|`;
+        const header = ["Set", "Person", "Amount", "Load", ...(withNotes ? ["Note"] : [])];
+        out.push("", row(...header), `|${"---|".repeat(header.length)}`);
         for (const [index, set] of exercise.sets.entries()) {
           for (const person of [0, 1] as const) {
             const entry = set.entries[person];
-            const row = `| ${index + 1} | ${people[person]} | ${formatAmount(entry.amount)} | ${formatLoad(entry.load)} |`;
-            out.push(withNotes ? `${row} ${cell(entry.note)} |` : row);
+            out.push(row(`${index + 1}`, people[person], formatAmount(entry.amount), formatLoad(entry.load), ...(withNotes ? [cell(entry.note)] : [])));
           }
         }
       }

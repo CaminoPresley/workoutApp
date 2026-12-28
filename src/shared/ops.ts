@@ -1,6 +1,7 @@
 // Every edit to a routine is one of these small operations. The browser applies an operation
 // right away and the server applies the same one to the saved copy, so two people editing at
-// once don't overwrite each other's changes.
+// once don't overwrite each other's changes. An edit also says what it started from (`was`), so
+// a change someone else made in the meantime is noticed instead of replaced.
 import {
   checkEntry,
   checkName,
@@ -23,11 +24,15 @@ import {
 export type AnyNode = Week | Day | Exercise | WorkoutSet;
 
 export type Op =
-  | { type: "text"; id: string; field: "name" | "note"; value: string }
-  | { type: "entry"; id: string; person: 0 | 1; entry: Entry }
-  | { type: "insert"; parentId: string; index: number; kind: NodeKind; node: AnyNode }
+  | { type: "text"; id: string; field: "name" | "note"; was: string; value: string }
+  | { type: "entry"; id: string; person: 0 | 1; was: Entry; entry: Entry }
+  /** `before` is the neighbor to go in front of. Null, or a neighbor that is gone, means the end. */
+  | { type: "insert"; parentId: string; before: string | null; kind: NodeKind; node: AnyNode }
   | { type: "remove"; id: string }
-  | { type: "move"; id: string; index: number };
+  | { type: "move"; id: string; before: string | null };
+
+/** Edits sent together. The id lets the server recognize a retry of something it already saved. */
+export type Batch = { id: string; ops: Op[] };
 
 export const MAX_OPS = 60;
 
@@ -36,15 +41,15 @@ function bad(message: string): { ok: false; problems: Problem[] } {
 }
 
 const KEYS: Record<Op["type"], readonly string[]> = {
-  text: ["type", "id", "field", "value"],
-  entry: ["type", "id", "person", "entry"],
-  insert: ["type", "parentId", "index", "kind", "node"],
+  text: ["type", "id", "field", "was", "value"],
+  entry: ["type", "id", "person", "was", "entry"],
+  insert: ["type", "parentId", "before", "kind", "node"],
   remove: ["type", "id"],
-  move: ["type", "id", "index"],
+  move: ["type", "id", "before"],
 };
 
-function isIndex(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+function isPlace(value: unknown): value is string | null {
+  return value === null || isId(value);
 }
 
 /** Turns untrusted JSON into an operation holding only checked values. */
@@ -57,29 +62,34 @@ export function checkOp(input: unknown): Result<Op> {
   if (Object.keys(raw).length !== keys.length || !keys.every((key) => Object.hasOwn(raw, key))) return bad("This edit has missing or unknown fields.");
 
   if (type === "insert") {
-    const { parentId, index, kind } = raw;
-    if (!isId(parentId) || !isIndex(index)) return bad("This edit points to an invalid place.");
+    const { parentId, before, kind } = raw;
+    if (!isId(parentId) || !isPlace(before)) return bad("This edit points to an invalid place.");
     if (kind !== "week" && kind !== "day" && kind !== "exercise" && kind !== "set") return bad("This edit adds an unknown part.");
     const node = checkNode(kind, raw["node"]);
-    return node.ok ? { ok: true, value: { type, parentId, index, kind, node: node.value } } : node;
+    return node.ok ? { ok: true, value: { type, parentId, before, kind, node: node.value } } : node;
   }
   const id = raw["id"];
   if (!isId(id)) return bad("This edit points to an invalid place.");
   if (type === "remove") return { ok: true, value: { type, id } };
   if (type === "move") {
-    const index = raw["index"];
-    return isIndex(index) ? { ok: true, value: { type, id, index } } : bad("This edit points to an invalid place.");
+    const before = raw["before"];
+    return isPlace(before) ? { ok: true, value: { type, id, before } } : bad("This edit points to an invalid place.");
   }
   if (type === "entry") {
     const person = raw["person"];
     if (person !== 0 && person !== 1) return bad("This edit is for an unknown person.");
     const entry = checkEntry(raw["entry"]);
-    return entry.ok ? { ok: true, value: { type, id, person, entry: entry.value } } : entry;
+    const was = checkEntry(raw["was"]);
+    if (!was.ok) return was;
+    return entry.ok ? { ok: true, value: { type, id, person, was: was.value, entry: entry.value } } : entry;
   }
   const field = raw["field"];
   if (field !== "name" && field !== "note") return bad("This edit changes an unknown field.");
-  const { value, problem } = field === "name" ? checkName(raw["value"]) : checkNote(raw["value"]);
-  return problem ? bad(`The ${field} ${problem}.`) : { ok: true, value: { type: "text", id, field, value } };
+  const check = field === "name" ? checkName : checkNote;
+  const was = check(raw["was"]);
+  const { value, problem } = check(raw["value"]);
+  if (problem ?? was.problem) return bad(`The ${field} ${problem ?? was.problem}.`);
+  return { ok: true, value: { type: "text", id, field, was: was.value, value } };
 }
 
 type Found = { kind: NodeKind; node: AnyNode; siblings: AnyNode[]; index: number; parentId: string };
@@ -106,8 +116,27 @@ function childrenOf(node: AnyNode): { kind: NodeKind; list: AnyNode[] } | null {
 
 /** Someone else removed the part this edit was for. */
 export class GoneError extends Error {}
+/** Someone else changed the same thing first. */
+export class ChangedError extends GoneError {
+  static readonly text = "This was changed at the same time by someone else.";
+  constructor() {
+    super(ChangedError.text);
+  }
+}
 
-/** Changes `routine` in place. Repeating an insert, remove or move is harmless, so retries are safe. */
+function same(a: string | object, b: string | object): boolean {
+  if (typeof a === "string" || typeof b === "string") return a === b;
+  return Object.entries(a).every(([key, value]) => (b as Record<string, unknown>)[key] === value);
+}
+
+/** The new value, unless someone else has changed it to something else since the edit began. */
+function replace<T extends string | object>(now: T, was: T, value: T): T {
+  if (same(value, was)) return now;
+  if (!same(now, was) && !same(now, value)) throw new ChangedError();
+  return value;
+}
+
+/** Changes `routine` in place. */
 function apply(routine: Routine, op: Op): void {
   if (op.type === "insert") {
     if (find(routine, op.node.id)) return;
@@ -119,11 +148,12 @@ function apply(routine: Routine, op: Op): void {
       target = childrenOf(parent.node);
     }
     if (!target || target.kind !== op.kind) throw new GoneError("That can't be added there.");
-    target.list.splice(Math.min(op.index, target.list.length), 0, structuredClone(op.node));
+    const index = target.list.findIndex((item) => item.id === op.before);
+    target.list.splice(index === -1 ? target.list.length : index, 0, structuredClone(op.node));
     return;
   }
   if (op.type === "text" && op.id === routine.id) {
-    routine[op.field] = op.value;
+    routine[op.field] = replace(routine[op.field], op.was, op.value);
     return;
   }
   const found = find(routine, op.id);
@@ -134,21 +164,34 @@ function apply(routine: Routine, op: Op): void {
   const { node, siblings, index } = found;
   if (op.type === "remove") siblings.splice(index, 1);
   else if (op.type === "move") {
+    if (op.before === op.id) return;
     siblings.splice(index, 1);
-    siblings.splice(Math.min(op.index, siblings.length), 0, node);
+    const target = op.before === null ? siblings.length : siblings.findIndex((item) => item.id === op.before);
+    if (target === -1) throw new GoneError("The order was changed at the same time by someone else.");
+    siblings.splice(target, 0, node);
   } else if (op.type === "entry") {
     if (!("entries" in node)) throw new GoneError("That edit does not fit there.");
-    node.entries[op.person] = structuredClone(op.entry);
-  } else if (op.field === "note") node.note = op.value;
-  else if ("name" in node) node.name = op.value;
+    const now = node.entries[op.person];
+    // Each part on its own, so a new note and new numbers from two people are both kept.
+    node.entries[op.person] = {
+      amount: { ...replace(now.amount, op.was.amount, op.entry.amount) },
+      load: { ...replace(now.load, op.was.load, op.entry.load) },
+      note: replace(now.note, op.was.note, op.entry.note),
+    };
+  } else if (op.field === "note") node.note = replace(node.note, op.was, op.value);
+  else if ("name" in node) node.name = replace(node.name, op.was, op.value);
   else throw new GoneError("That part has no name to change.");
 }
 
 /** Applies all operations to a copy, then checks the whole result. All or nothing. */
 export function applyOps(routine: Routine, ops: readonly Op[]): Result<Routine> {
-  const copy = structuredClone(routine);
-  for (const op of ops) apply(copy, op);
-  return checkRoutine(copy, "draft");
+  return applyOpsTo(structuredClone(routine), ops);
+}
+
+/** The same, but free to change `routine` itself. For a copy nobody else holds. */
+export function applyOpsTo(routine: Routine, ops: readonly Op[]): Result<Routine> {
+  for (const op of ops) apply(routine, op);
+  return checkRoutine(routine, "draft");
 }
 
 /** A copy with fresh ids, for "duplicate". */

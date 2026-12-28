@@ -89,6 +89,25 @@ test("wrong structure is reported", () => {
   rejects(`${EXAMPLE}\n# Routine: Second\n`, [EXAMPLE.split("\n").length + 1, /only one routine/]);
 });
 
+test("going over a limit is reported once, at the heading that does it", () => {
+  const day = EXAMPLE.slice(EXAMPLE.indexOf("### Day: Legs")).trimEnd();
+  const text = `${EXAMPLE.trimEnd()}\n${Array.from({ length: 14 }, () => day).join("\n")}`;
+  const headings = text.split("\n").flatMap((line, index) => (line.startsWith("### ") ? [index + 1] : []));
+  rejects(text, [headings[LIMITS.days] ?? 0, /at most|most allowed is 14/]);
+});
+
+test("a column header that hides a bar is refused", () => {
+  rejects(edit("| Set | Person | Amount | Load | Note |\n|---|---|---|---|---|", "|Set\\|Person|Amount|Load|Note|\n|---|---|---|---|"), [lineOf("| Load | Note |"), /table must start with/]);
+});
+
+test("a routine that only just fits as a file can still be exported and read again", () => {
+  const sets = Array.from({ length: 30 }, (_, i) => i + 1);
+  const exercise = `#### Exercise: E\n|Set|Person|Amount|Load|Note|\n|---|---|---|---|---|\n${sets.flatMap((n) => ["Person 1", "Person 2"].map((who) => `|${n}|${who}|8 reps|none|${"n".repeat(28)}|\n`)).join("")}`;
+  const text = `<!-- workout-format: 1 -->\n# Routine: R\n## Week 1\n${Array.from({ length: 132 }, (_, i) => `${i % 40 === 0 ? "### Day: D\n" : ""}${exercise}`).join("")}`;
+  assert.ok(text.length > 440_000 && text.length < LIMITS.fileBytes, String(text.length));
+  good(writeMarkdown(good(text), PEOPLE));
+});
+
 test("a flood of problems is cut off", () => {
   const result = readMarkdown(`${EXAMPLE}\n${"junk\n".repeat(5000)}`, PEOPLE);
   assert.ok(!result.ok && result.problems.length === LIMITS.errors);
@@ -108,12 +127,17 @@ test("amounts and loads", () => {
 });
 
 test("hidden and direction-changing characters are refused everywhere", () => {
-  for (const code of [0x00, 0x07, 0x1b, 0x7f, 0x85, 0xad, 0x200b, 0x200e, 0x2028, 0x202e, 0x2066, 0x2069, 0xfeff, 0xd800, 0xffff, 0xe0041]) {
+  for (const code of [0x00, 0x07, 0x1b, 0x7f, 0x85, 0xad, 0x200b, 0x200e, 0x2028, 0x202e, 0x2066, 0x2069, 0xfeff, 0xd800, 0xffff, 0xe0041, 0x2800, 0x17b4, 0x180e, 0x3164, 0x1d173]) {
     const text = `a${String.fromCodePoint(code)}b`;
     assert.ok(checkName(text).problem, code.toString(16));
     assert.ok(checkNote(text).problem, code.toString(16));
     assert.ok(!readMarkdown(edit("Bench Press", `Bench${text}`), PEOPLE).ok, code.toString(16));
   }
+});
+
+test("text with nothing visible is refused, emoji are fine", () => {
+  for (const text of ["\u200d", "\ufe0f", "\u0301"]) assert.ok(checkName(text).problem && checkNote(text).problem, JSON.stringify(text));
+  for (const text of ["🏋️‍♀️", "💪🏽", "日本", "ñ", "-"]) assert.equal(checkName(text).problem, null, text);
 });
 
 test("names of people", () => {
@@ -138,6 +162,8 @@ test("data with the wrong shape is refused", () => {
     (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries.length = 1),
     (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries[0].amount.value = "8"),
     (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries[0].amount.value = null),
+    (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries[0].amount = { unit: "min", value: 1e-9, to: null }),
+    (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries[0].load.value = 100.000000001),
     (copy) => (copy["weeks"][0].days[0].exercises[0].sets[0].entries[0].load.unit = "constructor"),
     (copy) => (copy["weeks"][0] = JSON.parse('{"__proto__":{"admin":true},"note":"","days":[]}')),
   ];

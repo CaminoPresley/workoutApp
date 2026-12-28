@@ -1,7 +1,7 @@
 // Talks to the server.
 import type { Failure, Saved, State } from "../shared/api.ts";
-import type { Op } from "../shared/ops.ts";
-import type { Problem } from "../shared/verifier.ts";
+import type { Batch } from "../shared/ops.ts";
+import type { People, Problem } from "../shared/verifier.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -44,15 +44,15 @@ const read = async <T>(response: Promise<Response>): Promise<T> => (await (await
 
 export const client = {
   state: () => read<State>(call("GET", "/api/state")),
-  setPeople: (names: [string, string]) => read<State>(call("PUT", "/api/people", json({ names }))),
-  create: (name: string) => read<Saved>(call("POST", "/api/routines", json({ name }))),
-  import: (markdown: string) => read<Saved>(call("POST", "/api/import", { type: "text/markdown", content: markdown })),
+  setPeople: (was: People | null, names: People) => read<State>(call("PUT", "/api/people", json({ was, names }))),
+  create: (id: string, name: string) => read<Saved>(call("POST", "/api/routines", json({ id, name }))),
+  import: (id: string, markdown: string) => read<Saved>(call("POST", `/api/import?id=${id}`, { type: "text/markdown", content: markdown })),
   routine: (id: string) => read<Saved>(call("GET", `/api/routines/${id}`)),
   async changes(id: string, since: number): Promise<Saved | null> {
     const response = await call("GET", `/api/routines/${id}?since=${since}`);
     return response.status === 204 ? null : ((await response.json()) as Saved);
   },
-  edit: (id: string, ops: Op[]) => read<Saved>(call("POST", `/api/routines/${id}/ops`, json({ ops }))),
+  edit: (id: string, batch: Batch) => read<Saved>(call("POST", `/api/routines/${id}/ops`, json(batch))),
   async remove(id: string): Promise<void> {
     await call("DELETE", `/api/routines/${id}`);
   },

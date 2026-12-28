@@ -2,7 +2,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import { checkOp, MAX_OPS } from "../shared/ops.ts";
 import { checkName, checkPeople, isId, LIMITS, newId, readMarkdown } from "../shared/verifier.ts";
-import { errorResponse, HttpError, json, readField, readText, requireSameOrigin, secure } from "./http.ts";
+import { errorResponse, HttpError, json, readFields, readText, requireSameOrigin, secure } from "./http.ts";
 import { addRoutine, deleteRoutine, editRoutine, readPeople, readRoutine, readState, valid, writePeople } from "./store.ts";
 
 export type AppEnv = { DB: D1Database; ASSETS: { fetch(request: Request): Promise<Response> } };
@@ -52,7 +52,7 @@ function route(request: Request, url: URL, db: D1Database): Record<string, Handl
     case "/api/routines":
       return { POST: () => createRoutine(request, db) };
     case "/api/import":
-      return { POST: () => importRoutine(request, db) };
+      return { POST: () => importRoutine(request, url, db) };
   }
   const [, id, ops] = /^\/api\/routines\/([^/]+)(\/ops)?$/.exec(url.pathname) ?? [];
   if (!isId(id)) return null;
@@ -67,21 +67,29 @@ function route(request: Request, url: URL, db: D1Database): Record<string, Handl
 }
 
 async function setPeople(request: Request, db: D1Database): Promise<Response> {
-  await writePeople(db, valid(checkPeople(await readField(request, "names", SMALL_BODY))));
+  const { was, names } = await readFields(request, ["was", "names"], SMALL_BODY);
+  await writePeople(db, was === null ? null : valid(checkPeople(was)), valid(checkPeople(names)));
   return json(await readState(db));
 }
 
 async function createRoutine(request: Request, db: D1Database): Promise<Response> {
-  const { value: name, problem } = checkName(await readField(request, "name", SMALL_BODY));
+  const { id, name: input } = await readFields(request, ["id", "name"], SMALL_BODY);
+  const { value: name, problem } = checkName(input);
   if (problem) throw new HttpError(400, `The name ${problem}.`);
-  return json(await addRoutine(db, { id: newId(), name, note: "", weeks: [{ id: newId(), note: "", days: [] }] }));
+  return json(await addRoutine(db, { id: needId(id), name, note: "", weeks: [{ id: newId(), note: "", days: [] }] }));
 }
 
-async function importRoutine(request: Request, db: D1Database): Promise<Response> {
+function needId(id: unknown): string {
+  if (!isId(id)) throw new HttpError(400, "This needs a valid id.");
+  return id;
+}
+
+async function importRoutine(request: Request, url: URL, db: D1Database): Promise<Response> {
+  const id = needId(url.searchParams.get("id"));
   const text = await readText(request, "text/markdown", LIMITS.fileBytes);
   const people = await readPeople(db);
   if (!people) throw new HttpError(400, "Set the two names before importing a file.");
-  return json(await addRoutine(db, valid(readMarkdown(text, people))));
+  return json(await addRoutine(db, { ...valid(readMarkdown(text, people)), id }));
 }
 
 async function getRoutine(url: URL, db: D1Database, id: string): Promise<Response> {
@@ -92,7 +100,7 @@ async function getRoutine(url: URL, db: D1Database, id: string): Promise<Respons
 }
 
 async function edit(request: Request, db: D1Database, id: string): Promise<Response> {
-  const input = await readField(request, "ops", LIMITS.docBytes);
+  const { id: batchId, ops: input } = await readFields(request, ["id", "ops"], LIMITS.docBytes);
   if (!Array.isArray(input) || input.length === 0 || input.length > MAX_OPS) throw new HttpError(400, `Send from 1 to ${MAX_OPS} edits at a time.`);
-  return json(await editRoutine(db, id, input.map((op) => valid(checkOp(op)))));
+  return json(await editRoutine(db, id, { id: needId(batchId), ops: input.map((op) => valid(checkOp(op))) }));
 }

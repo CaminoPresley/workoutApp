@@ -1,48 +1,63 @@
 // Keeps one routine in step with the server. Edits show at once, wait in a queue, and are
 // sent in order. If the connection drops they stay queued and are tried again.
 import type { Saved } from "../shared/api.ts";
-import { applyOps, GoneError, MAX_OPS, type Op } from "../shared/ops.ts";
-import type { Routine } from "../shared/verifier.ts";
+import { applyOps, GoneError, MAX_OPS, type Batch, type Op } from "../shared/ops.ts";
+import { newId, type Routine } from "../shared/verifier.ts";
 import { ApiError, client, errorText } from "./client.ts";
+import { forgetQueue, saveQueue, takeQueue } from "./outbox.ts";
 
 export type Status = "saved" | "saving" | "offline" | "signed-out" | "deleted";
 
 const POLL_MS = 5_000;
+const NOT_SAVED = "An edit wasn't saved, because someone else changed or deleted the same thing.";
 
 export class RoutineStore {
   status: Status = "saved";
   view: Routine;
   private saved: Saved;
-  private queue: Op[][] = [];
+  private queue: Batch[] = [];
+  /** False when the browser refused to store the queue, so closing the page would lose it. */
+  private stored = true;
   private sending = false;
-  /** The edit the server is working on right now. */
-  private inFlight: Op[] | null = null;
+  /** The edits the server is working on right now. */
+  private inFlight: Batch | null = null;
+  /** Goes up with every change, so the answer to an older refresh can be recognized and ignored. */
+  private generation = 0;
   private retryTimer = 0;
   private retryMs = 2_000;
   private pollTimer = 0;
   private onChange: (() => void) | null = null;
-  private onProblem: ((message: string) => void) | null = null;
+  private readonly onProblem: (message: string) => void;
 
-  constructor(saved: Saved) {
+  constructor(saved: Saved, onProblem: (message: string) => void) {
     this.saved = saved;
     this.view = saved.routine;
+    this.onProblem = onProblem;
+    this.queue = takeQueue(saved.routine.id);
+    if (this.queue.length) {
+      this.rebuild();
+      void this.send();
+    }
   }
 
   get unsaved(): boolean {
     return this.queue.length > 0;
   }
 
-  open(onChange: () => void, onProblem: (message: string) => void): void {
+  /** True when closing the page now would lose an edit. */
+  get atRisk(): boolean {
+    return this.unsaved && !this.stored;
+  }
+
+  open(onChange: () => void): void {
     this.onChange = onChange;
-    this.onProblem = onProblem;
     clearInterval(this.pollTimer);
     this.pollTimer = window.setInterval(() => void this.poll(), POLL_MS);
   }
 
-  /** Stops updating the page. Queued edits are still sent. */
+  /** Stops updating the page. Waiting edits are still sent. */
   close(): void {
     this.onChange = null;
-    this.onProblem = null;
     clearInterval(this.pollTimer);
   }
 
@@ -58,7 +73,7 @@ export class RoutineStore {
       if (error instanceof GoneError) return error.message;
       throw error;
     }
-    this.queue.push(ops);
+    this.setQueue([...this.queue, { id: newId(), ops }]);
     if (this.status === "saved") this.status = "saving";
     this.onChange?.();
     void this.send();
@@ -68,6 +83,17 @@ export class RoutineStore {
   retryNow(): void {
     this.retryMs = 2_000;
     void this.send();
+  }
+
+  /** Fetches the newest copy, but doesn't hold things up when the connection is bad. */
+  async refresh(): Promise<void> {
+    await Promise.race([this.poll(), new Promise((resolve) => setTimeout(resolve, 2_500))]);
+  }
+
+  private setQueue(queue: Batch[]): void {
+    this.generation++;
+    this.queue = queue;
+    this.stored = saveQueue(this.saved.routine.id, queue);
   }
 
   private async send(): Promise<void> {
@@ -93,21 +119,24 @@ export class RoutineStore {
   }
 
   /** Returns true when sending can go on with the next edit. */
-  private async recover(error: unknown, batch: Op[]): Promise<boolean> {
+  private async recover(error: unknown, batch: Batch): Promise<boolean> {
     const status = error instanceof ApiError ? error.status : 0;
     if (status === 401 || status === 403) return this.pause("signed-out");
     if (status === 404) return this.gone();
     if (status === 0 || status === 429 || status >= 500) return this.pause("offline");
-    // The server refused this edit, so trying it again can't help.
-    this.finish(batch);
-    this.onProblem?.(`An edit wasn't saved. ${errorText(error)}`);
+    // The server refused this, so sending it again can't help. A change to many sets is split up,
+    // so that only the sets with a conflict are left out.
+    const parts = status === 409 ? split(batch) : [];
+    this.finish(batch, parts);
+    if (parts.length === 0) this.onProblem(status === 409 ? NOT_SAVED : `An edit wasn't saved. ${errorText(error)}`);
     try {
       this.accept(await client.routine(this.saved.routine.id));
       return true;
     } catch (again) {
-      if (again instanceof ApiError && again.status === 404) return this.gone();
+      const reason = again instanceof ApiError ? again.status : 0;
+      if (reason === 404) return this.gone();
       this.rebuild();
-      return this.pause("offline");
+      return this.pause(reason === 401 || reason === 403 ? "signed-out" : "offline");
     }
   }
 
@@ -122,16 +151,18 @@ export class RoutineStore {
   }
 
   private gone(): false {
-    this.queue = [];
+    if (this.queue.length) this.onProblem("An edit wasn't saved, because the routine was deleted.");
+    this.setQueue([]);
+    forgetQueue(this.saved.routine.id);
     this.status = "deleted";
     this.onChange?.();
     return false;
   }
 
-  /** Removes exactly this edit. The queue may have changed while the server was working. */
-  private finish(batch: Op[]): void {
+  /** Takes exactly this batch out of the queue, and puts `parts` in its place. */
+  private finish(batch: Batch, parts: Batch[] = []): void {
     this.inFlight = null;
-    this.queue = this.queue.filter((item) => item !== batch);
+    this.setQueue(this.queue.flatMap((item) => (item === batch ? parts : [item])));
   }
 
   private accept(saved: Saved): void {
@@ -142,21 +173,26 @@ export class RoutineStore {
   /** The page shows the saved routine with the waiting edits on top. */
   private rebuild(): void {
     let view = this.saved.routine;
-    const before = this.queue.length;
-    this.queue = this.queue.filter((ops) => {
+    const fits = (batch: Batch): boolean => {
       try {
-        const result = applyOps(view, ops);
-        if (result.ok) {
-          view = result.value;
-          return true;
-        }
+        const result = applyOps(view, batch.ops);
+        if (result.ok) view = result.value;
+        return result.ok;
       } catch (error) {
-        if (!(error instanceof GoneError)) throw error;
+        if (error instanceof GoneError) return false;
+        throw error;
       }
-      // The server decides about an edit it already has.
-      return ops === this.inFlight;
+    };
+    let lost = false;
+    const queue = this.queue.flatMap((batch) => {
+      // The server decides about a batch it already has.
+      if (fits(batch) || batch === this.inFlight) return [batch];
+      const kept = split(batch).filter(fits);
+      if (kept.length < batch.ops.length) lost = true;
+      return kept;
     });
-    if (this.queue.length < before) this.onProblem?.("An edit wasn't saved because that part was changed or deleted.");
+    if (queue.length !== this.queue.length || queue.some((batch, index) => batch !== this.queue[index])) this.setQueue(queue);
+    if (lost) this.onProblem(NOT_SAVED);
     this.view = view;
     this.status = this.queue.length ? "saving" : "saved";
     this.onChange?.();
@@ -164,20 +200,27 @@ export class RoutineStore {
 
   private async poll(): Promise<void> {
     if (document.hidden || this.sending || this.queue.length || this.status === "deleted") return;
+    const generation = this.generation;
+    let status: Status = "saved";
+    let saved: Saved | null = null;
     try {
-      const saved = await client.changes(this.saved.routine.id, this.saved.version);
-      if (saved) this.accept(saved);
-      else if (this.status !== "saved") {
-        this.status = "saved";
-        this.onChange?.();
-      }
+      saved = await client.changes(this.saved.routine.id, this.saved.version);
     } catch (error) {
-      const status = error instanceof ApiError ? error.status : 0;
-      const next: Status = status === 404 ? "deleted" : status === 401 || status === 403 ? "signed-out" : "offline";
-      if (!this.queue.length && next !== this.status) {
-        this.status = next;
-        this.onChange?.();
-      }
+      const code = error instanceof ApiError ? error.status : 0;
+      status = code === 404 ? "deleted" : code === 401 || code === 403 ? "signed-out" : "offline";
+    }
+    // Something was edited while this was on its way, so the answer is out of date.
+    if (generation !== this.generation) return;
+    if (saved) this.accept(saved);
+    else if (status !== this.status) {
+      this.status = status;
+      this.onChange?.();
     }
   }
+}
+
+/** A change to several sets as one batch per set. Empty when the batch can't be split. */
+function split(batch: Batch): Batch[] {
+  if (batch.ops.length < 2 || !batch.ops.every((op) => op.type === "entry")) return [];
+  return batch.ops.map((op) => ({ id: newId(), ops: [op] }));
 }

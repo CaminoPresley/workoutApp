@@ -37,6 +37,8 @@ beforeEach(async () => {
   await env.DB.batch([env.DB.prepare("DELETE FROM routines"), env.DB.prepare("DELETE FROM people")]);
 });
 
+const newRoutine = (name = "x"): string => JSON.stringify({ id: newId(), name });
+
 type Send = { body?: BodyInit; type?: string | null; headers?: Record<string, string> };
 /** A request like the browser's own. `headers` overrides, and an empty value removes a header. */
 function send(method: string, path: string, { body, type = "application/json", headers = {} }: Send = {}, settings = env): Promise<Response> {
@@ -61,10 +63,10 @@ async function fails(status: number, response: Promise<Response>): Promise<Failu
 
 const state = () => ok<State>(send("GET", "/api/state"));
 const load = (id: string) => ok<Saved>(send("GET", `/api/routines/${id}`));
-const create = (name = "Legs") => ok<Saved>(send("POST", "/api/routines", { body: JSON.stringify({ name }) }));
-const setPeople = (names: unknown = PEOPLE) => send("PUT", "/api/people", { body: JSON.stringify({ names }) });
-const ops = (id: string, list: unknown) => send("POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ ops: list }) });
-const upload = (body: BodyInit, type: string | null = "text/markdown") => send("POST", "/api/import", { body, type });
+const create = (name = "Legs") => ok<Saved>(send("POST", "/api/routines", { body: JSON.stringify({ id: newId(), name }) }));
+const setPeople = (names: unknown = PEOPLE, was: unknown = null) => send("PUT", "/api/people", { body: JSON.stringify({ was, names }) });
+const ops = (id: string, list: unknown, batch: unknown = newId()) => send("POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ id: batch, ops: list }) });
+const upload = (body: BodyInit, type: string | null = "text/markdown", id = newId()) => send("POST", `/api/import?id=${id}`, { body, type });
 
 const entry = (value = 8, note = ""): Entry => ({ amount: { unit: "reps", value, to: null }, load: { unit: "lb", value: 100 }, note });
 const set = (note = ""): WorkoutSet => ({ id: newId(), note, entries: [entry(), entry()] });
@@ -76,7 +78,7 @@ async function createFull(): Promise<{ id: string; day: string; exercise: Exerci
   const { routine } = await create();
   const item = exercise();
   const day = newId();
-  const insert: Op = { type: "insert", parentId: routine.weeks[0]!.id, index: 0, kind: "day", node: { id: day, name: "Day A", note: "", exercises: [item] } };
+  const insert: Op = { type: "insert", parentId: routine.weeks[0]!.id, before: null, kind: "day", node: { id: day, name: "Day A", note: "", exercises: [item] } };
   await ok(ops(routine.id, [insert]));
   return { id: routine.id, day, exercise: item };
 }
@@ -84,14 +86,14 @@ async function count(): Promise<number> {
   return (await env.DB.prepare("SELECT count(*) AS n FROM routines").first<number>("n")) as number;
 }
 async function store(id: string, doc: string): Promise<void> {
-  await env.DB.prepare("INSERT INTO routines VALUES (?, ?, 1, 1)").bind(id, doc).run();
+  await env.DB.prepare("INSERT INTO routines (id, doc, version, updated_at) VALUES (?, ?, 1, 1)").bind(id, doc).run();
 }
 
 describe("normal use", () => {
   test("names, create, edit, poll and delete", async () => {
     assert.deepEqual(await state(), { people: null, routines: [] });
     assert.deepEqual((await ok<State>(setPeople())).people, PEOPLE);
-    assert.deepEqual((await ok<State>(setPeople(["Ann", "Cy"]))).people, ["Ann", "Cy"]);
+    assert.deepEqual((await ok<State>(setPeople(["Ann", "Cy"], PEOPLE))).people, ["Ann", "Cy"]);
 
     const created = await create("  Leg day ");
     const { id } = created.routine;
@@ -100,7 +102,7 @@ describe("normal use", () => {
     assert.deepEqual(created.routine.weeks.map((week) => week.days), [[]]);
     assert.deepEqual(await load(id), created);
 
-    const edited = await ok<Saved>(ops(id, [{ type: "text", id, field: "name", value: "Arms" }]));
+    const edited = await ok<Saved>(ops(id, [{ type: "text", id, field: "name", was: "Leg day", value: "Arms" }]));
     assert.equal(edited.version, 2);
     assert.deepEqual(await load(id), edited);
     const same = await send("GET", `/api/routines/${id}?since=2`);
@@ -189,10 +191,10 @@ describe("hostile requests", () => {
   test("writes from other sites are refused on every route", async () => {
     const { id } = await createFull();
     const writes: [string, string, Send][] = [
-      ["PUT", "/api/people", { body: JSON.stringify({ names: PEOPLE }) }],
-      ["POST", "/api/routines", { body: '{"name":"x"}' }],
-      ["POST", "/api/import", { body: "x", type: "text/markdown" }],
-      ["POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ ops: [{ type: "text", id, field: "name", value: "x" }] }) }],
+      ["PUT", "/api/people", { body: JSON.stringify({ was: null, names: PEOPLE }) }],
+      ["POST", "/api/routines", { body: newRoutine() }],
+      ["POST", `/api/import?id=${newId()}`, { body: "x", type: "text/markdown" }],
+      ["POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ id: newId(), ops: [{ type: "text", id, field: "name", was: "Legs", value: "x" }] }) }],
       ["DELETE", `/api/routines/${id}`, {}],
     ];
     const origins: Record<string, string>[] = [
@@ -212,13 +214,13 @@ describe("hostile requests", () => {
     }
     assert.deepEqual(await state(), before);
     // Older browsers don't send Sec-Fetch-Site. Origin alone is enough then.
-    await ok(send("POST", "/api/routines", { body: '{"name":"x"}', headers: { "Sec-Fetch-Site": "" } }));
+    await ok(send("POST", "/api/routines", { body: newRoutine(), headers: { "Sec-Fetch-Site": "" } }));
   });
 
   test("only the exact content type is accepted", async () => {
     await ok(setPeople());
     for (const type of ["text/plain", "application/x-www-form-urlencoded", "application/jsonx", "text/plain; application/json", "application/json; charset=utf-16", ""]) {
-      await fails(415, send("POST", "/api/routines", { body: new TextEncoder().encode('{"name":"x"}'), type: type || null }));
+      await fails(415, send("POST", "/api/routines", { body: new TextEncoder().encode(newRoutine()), type: type || null }));
     }
     await fails(415, upload("x", "application/json"));
     assert.equal(await count(), 0);
@@ -233,9 +235,9 @@ describe("hostile requests", () => {
         controller.enqueue(new Uint8Array(65_536).fill(0x61));
       },
     });
-    await fails(413, send("POST", "/api/import", { body: endless, type: "text/markdown", headers: { "Content-Length": "5" } }));
+    await fails(413, send("POST", `/api/import?id=${newId()}`, { body: endless, type: "text/markdown", headers: { "Content-Length": "5" } }));
     assert.ok(sent < LIMITS.fileBytes + 5 * 65_536, `read ${sent} bytes`);
-    await fails(413, send("POST", "/api/routines", { body: JSON.stringify({ name: "x".repeat(5000) }) }));
+    await fails(413, send("POST", "/api/routines", { body: JSON.stringify({ id: newId(), name: "x".repeat(5000) }) }));
     await fails(413, setPeople(["x".repeat(5000), "y"]));
     const { routine } = await create();
     await fails(413, send("POST", `/api/routines/${routine.id}/ops`, { body: "[".repeat(LIMITS.docBytes + 1) }));
@@ -247,7 +249,7 @@ describe("hostile requests", () => {
       assert.match((await fails(400, upload(new Uint8Array(bytes)))).error, /UTF-8/);
     }
     // A character split across two chunks is fine.
-    const [first, second] = [new Uint8Array([...new TextEncoder().encode('{"name":"'), 0xc3]), new Uint8Array([0xa9, ...new TextEncoder().encode('"}')])];
+    const [first, second] = [new Uint8Array([...new TextEncoder().encode(`{"id":"${newId()}","name":"`), 0xc3]), new Uint8Array([0xa9, ...new TextEncoder().encode('"}')])];
     const body = new ReadableStream({ start: (c) => (c.enqueue(first), c.enqueue(second), c.close()) });
     assert.equal((await ok<Saved>(send("POST", "/api/routines", { body }))).routine.name, "\u00e9");
   });
@@ -255,31 +257,36 @@ describe("hostile requests", () => {
   test("broken JSON, wrong shapes, extra keys and __proto__ are refused", async () => {
     const { id, exercise: item } = await createFull();
     const before = await load(id);
-    for (const body of ["", "{", "null", "[]", '"x"', "{}", "[".repeat(4000), '{"name":5}', '{"name":["x"]}', '{"name":""}', '{"name":"x","admin":true}', '{"name":"x","__proto__":{"admin":true}}', '{"__proto__":{"name":"x"}}', '{"name":"a\\u202eb"}', '{"name":"a\\u0000b"}']) {
+    const withId = (rest: string): string => `{"id":"${newId()}",${rest}}`;
+    await ok(send("POST", "/api/routines", { body: withId('"name":"fine"') }));
+    for (const body of ["", "{", "null", "[]", '"x"', "{}", "[".repeat(4000), '{"name":"x"}', '{"id":"x","name":"x"}', '{"id":null,"name":"x"}', ...['"name":5', '"name":["x"]', '"name":""', '"name":"\\u200d"', '"name":"x","admin":true', '"name":"x","__proto__":{"admin":true}', '"__proto__":{"name":"x"}', '"name":"a\\u202eb"', '"name":"a\\u0000b"'].map(withId)]) {
       await fails(400, send("POST", "/api/routines", { body }));
     }
     for (const names of [null, "Ann,Ben", ["Ann"], ["Ann", "ann"], ["Ann", "Ben", "Cy"], ["Ann", "<b>"], ["Ann", { toString: "x" }], ["Ann", ""]]) await fails(400, setPeople(names));
 
-    const good = JSON.stringify({ type: "insert", parentId: item.id, index: 0, kind: "set", node: set() });
+    const good = JSON.stringify({ type: "insert", parentId: item.id, before: null, kind: "set", node: set() });
     const badOps = [
       "null", "[]", "{}", '{"type":"constructor","id":"x"}', '{"type":"__proto__"}',
       `{"type":"remove","id":"${item.id}","__proto__":{"x":1}}`,
       `{"type":"remove","id":"${item.id}","extra":1}`,
-      `{"type":"text","id":"${item.id}","field":"__proto__","value":"x"}`,
-      `{"type":"text","id":"${item.id}","field":"id","value":"x"}`,
-      `{"type":"move","id":"${item.id}","index":-1}`,
-      `{"type":"move","id":"${item.id}","index":1e999}`,
-      `{"type":"entry","id":"${item.sets[0]!.id}","person":"__proto__","entry":${JSON.stringify(entry())}}`,
+      `{"type":"text","id":"${item.id}","field":"__proto__","was":"","value":"x"}`,
+      `{"type":"text","id":"${item.id}","field":"id","was":"","value":"x"}`,
+      `{"type":"move","id":"${item.id}","before":"../x"}`,
+      `{"type":"move","id":"${item.id}","before":1e999}`,
+      `{"type":"entry","id":"${item.sets[0]!.id}","person":"__proto__","was":${JSON.stringify(entry())},"entry":${JSON.stringify(entry())}}`,
+      `{"type":"entry","id":"${item.sets[0]!.id}","person":0,"was":${JSON.stringify(entry())},"entry":${JSON.stringify(entry()).replace("100", "100.000000001")}}`,
       good.replace('"note":""', '"note":"","__proto__":{"x":1}'),
       good.replace('"note":""', '"note":"","html":"x"'),
       good.replace('"value":100', '"value":1e999'),
     ];
     for (const op of badOps) {
       // A good edit in front must not be saved either.
-      const body = `{"ops":[{"type":"text","id":"${id}","field":"name","value":"changed"},${op}]}`;
+      const body = `{"id":"${newId()}","ops":[{"type":"text","id":"${id}","field":"name","was":"Legs","value":"changed"},${op}]}`;
       await fails(400, send("POST", `/api/routines/${id}/ops`, { body }));
     }
     for (const list of [null, {}, [], "x", { length: 1 }]) await fails(400, ops(id, list));
+    for (const batch of [null, "", "a,b", "x".repeat(25), 5]) await fails(400, ops(id, [{ type: "remove", id: item.id }], batch));
+    await fails(400, upload("x", "text/markdown", "a%27b"));
     assert.deepEqual(await load(id), before);
     assert.equal(({} as Record<string, unknown>)["admin"] ?? ({} as Record<string, unknown>)["x"], undefined);
   });
@@ -290,7 +297,7 @@ describe("hostile requests", () => {
     for (const text of ["'); DROP TABLE routines;--", "x' OR '1'='1", `<script>alert(1)</script>`, `"><img src=x onerror=alert(1)>`, "${7*7}{{7*7}}", "?1 ?2 $name"]) {
       const { routine } = await create(text);
       assert.equal(routine.name, text);
-      await ok(ops(routine.id, [{ type: "text", id: routine.id, field: "note", value: text }]));
+      await ok(ops(routine.id, [{ type: "text", id: routine.id, field: "note", was: "", value: text }]));
       const response = await send("GET", `/api/routines/${routine.id}`);
       assert.equal(response.headers.get("Content-Type"), "application/json");
       const saved = (await response.json()) as Saved;
@@ -305,7 +312,7 @@ describe("hostile requests", () => {
 describe("limits", () => {
   test("edits per request", async () => {
     const { routine } = await create();
-    const list = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "text", id: routine.id, field: "name", value: `Name ${i}` }));
+    const list = (n: number) => Array.from({ length: n }, (_, i) => ({ type: "text", id: routine.id, field: "name", was: i === 0 ? "Legs" : `Name ${i - 1}`, value: `Name ${i}` }));
     assert.equal((await ok<Saved>(ops(routine.id, list(MAX_OPS)))).routine.name, `Name ${MAX_OPS - 1}`);
     await fails(400, ops(routine.id, list(MAX_OPS + 1)));
     assert.equal((await load(routine.id)).version, 2);
@@ -318,7 +325,7 @@ describe("limits", () => {
     let version = 2;
     let refused: Response | null = null;
     while (!refused && version < 40) {
-      const response = await ops(id, [{ type: "insert", parentId: day, index: 0, kind: "exercise", node: big() }]);
+      const response = await ops(id, [{ type: "insert", parentId: day, before: null, kind: "exercise", node: big() }]);
       if (response.status === 200) version++;
       else refused = response;
     }
@@ -332,11 +339,11 @@ describe("limits", () => {
     const id = () => newId();
     await env.DB.batch(Array.from({ length: MAX_ROUTINES - 1 }, () => {
       const routine = { ...sample(), id: id() };
-      return env.DB.prepare("INSERT INTO routines VALUES (?, ?, 1, 1)").bind(routine.id, JSON.stringify(routine));
+      return env.DB.prepare("INSERT INTO routines (id, doc, version, updated_at) VALUES (?, ?, 1, 1)").bind(routine.id, JSON.stringify(routine));
     }));
     await ok(setPeople());
     const file = writeMarkdown(sample(), PEOPLE);
-    const results = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => (n % 2 ? send("POST", "/api/routines", { body: '{"name":"x"}' }) : upload(file))));
+    const results = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => (n % 2 ? send("POST", "/api/routines", { body: newRoutine() }) : upload(file))));
     assert.deepEqual(results.map((r) => r.status).sort(), [200, 400, 400, 400, 400, 400]);
     assert.equal(await count(), MAX_ROUTINES);
     assert.equal((await state()).routines.length, MAX_ROUTINES);
@@ -348,10 +355,10 @@ describe("two people at once", () => {
     const { id, exercise: item } = await createFull();
     const setId = item.sets[0]!.id;
     const results = await Promise.all([
-      ops(id, [{ type: "entry", id: setId, person: 0, entry: entry(5) }]),
-      ops(id, [{ type: "entry", id: setId, person: 1, entry: entry(12) }]),
-      ops(id, [{ type: "text", id, field: "name", value: "Both" }]),
-      ops(id, [{ type: "text", id: item.id, field: "note", value: "Slow" }]),
+      ops(id, [{ type: "entry", id: setId, person: 0, was: entry(), entry: entry(5) }]),
+      ops(id, [{ type: "entry", id: setId, person: 1, was: entry(), entry: entry(12) }]),
+      ops(id, [{ type: "text", id, field: "name", was: "Legs", value: "Both" }]),
+      ops(id, [{ type: "text", id: item.id, field: "note", was: "", value: "Slow" }]),
     ]);
     assert.deepEqual(results.map((r) => r.status), [200, 200, 200, 200]);
     const { version, routine } = await load(id);
@@ -359,6 +366,42 @@ describe("two people at once", () => {
     assert.equal(version, 6);
     assert.deepEqual(saved.sets[0]!.entries.map((e) => e.amount.value), [5, 12]);
     assert.deepEqual([routine.name, saved.note], ["Both", "Slow"]);
+  });
+
+  test("the same number changed by both is refused the second time, but different parts are merged", async () => {
+    const { id, exercise: item } = await createFull();
+    const change = (to: Entry) => ops(id, [{ type: "entry", id: item.sets[0]!.id, person: 0, was: entry(), entry: to }]);
+    await ok(change(entry(5)));
+    await ok(change(entry(8, "slow")));
+    await fails(409, change(entry(12)));
+    assert.deepEqual((await load(id)).routine.weeks[0]!.days[0]!.exercises[0]!.sets[0]!.entries[0], entry(5, "slow"));
+  });
+
+  test("a retry after a lost reply does nothing twice", async () => {
+    const { id, exercise: item, day } = await createFull();
+    const batch = newId();
+    const mine = [{ type: "text", id, field: "note", was: "", value: "mine" }, { type: "insert", parentId: day, before: null, kind: "exercise", node: exercise() }] as Op[];
+    await ok(ops(id, mine, batch));
+    await ok(ops(id, [{ type: "text", id, field: "note", was: "mine", value: "theirs" }, { type: "remove", id: (mine[1] as { node: Exercise }).node.id }]));
+    const now = await load(id);
+    assert.deepEqual(await ok<Saved>(ops(id, mine, batch)), now);
+    assert.deepEqual([now.routine.note, now.routine.weeks[0]!.days[0]!.exercises.map((e) => e.id)], ["theirs", [item.id]]);
+
+    await ok(setPeople());
+    const [file, routineId] = [writeMarkdown(sample(), PEOPLE), newId()];
+    const first = await ok<Saved>(upload(file, "text/markdown", routineId));
+    assert.deepEqual(await ok<Saved>(upload(file, "text/markdown", routineId)), first);
+    assert.equal(await count(), 2);
+  });
+
+  test("names can't be swapped or overwritten by accident", async () => {
+    await ok(setPeople());
+    await ok(setPeople()); // a retry
+    await fails(409, setPeople(["Someone", "Else"]));
+    await fails(400, setPeople(["Ben", "Ann"], PEOPLE));
+    await ok(setPeople(["Anna", "Ben"], PEOPLE));
+    await fails(409, setPeople(["Ann", "Benny"], PEOPLE));
+    assert.deepEqual((await state()).people, ["Anna", "Ben"]);
   });
 
   /** Runs `during` once, right after the app has read the routine and before it saves. */
@@ -376,11 +419,11 @@ describe("two people at once", () => {
     return { ...env, DB };
   }
   const rename = (id: string, settings: AppEnv) =>
-    send("POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ ops: [{ type: "text", id, field: "name", value: "Mine" }] }) }, settings);
+    send("POST", `/api/routines/${id}/ops`, { body: JSON.stringify({ id: newId(), ops: [{ type: "text", id, field: "name", was: "Legs", value: "Mine" }] }) }, settings);
 
   test("a save that lands between reading and writing is kept", async () => {
     const { id } = await createFull();
-    const saved = await ok<Saved>(rename(id, interrupted(() => ok(ops(id, [{ type: "text", id, field: "note", value: "Theirs" }])))));
+    const saved = await ok<Saved>(rename(id, interrupted(() => ok(ops(id, [{ type: "text", id, field: "note", was: "", value: "Theirs" }])))));
     assert.deepEqual([saved.version, saved.routine.name, saved.routine.note], [4, "Mine", "Theirs"]);
     assert.deepEqual(await load(id), saved);
   });
@@ -393,14 +436,14 @@ describe("two people at once", () => {
 
   test("gives up after a few tries without saving", async () => {
     const { id } = await createFull();
-    await fails(503, rename(id, interrupted(() => ok(ops(id, [{ type: "text", id, field: "note", value: "Busy" }])), Infinity)));
+    await fails(503, rename(id, interrupted(() => ok(ops(id, [{ type: "text", id, field: "note", was: "", value: "Busy" }])), Infinity)));
     assert.equal((await load(id)).routine.name, "Legs");
   });
 
   test("editing a part someone deleted is 409 and saves none of the request", async () => {
     const { id, exercise: item } = await createFull();
     await ok(ops(id, [{ type: "remove", id: item.id }]));
-    await fails(409, ops(id, [{ type: "text", id, field: "name", value: "New" }, { type: "text", id: item.id, field: "name", value: "Gone" }]));
+    await fails(409, ops(id, [{ type: "text", id, field: "name", was: "Legs", value: "New" }, { type: "text", id: item.id, field: "name", was: "Squat", value: "Gone" }]));
     assert.equal((await load(id)).routine.name, "Legs");
   });
 });
@@ -419,7 +462,8 @@ test("damaged saved data never reaches the browser, and can still be deleted", a
   assert.equal((await state()).routines.length, 1 + ids.length);
   for (const id of ids) {
     assert.equal((await send("GET", `/api/routines/${id}`)).status, 500);
-    assert.equal((await ops(id, [{ type: "text", id, field: "name", value: "x" }])).status, 500);
+    const edit = await ops(id, [{ type: "text", id, field: "name", was: "Push", value: "x" }]);
+    assert.ok(edit.status >= 400, `${edit.status}`);
     assert.equal((await send("DELETE", `/api/routines/${id}`)).status, 204);
   }
   assert.deepEqual((await state()).routines.map((r) => r.id), [good.routine.id]);

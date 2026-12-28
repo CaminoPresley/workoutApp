@@ -1,7 +1,8 @@
-import type { State } from "../shared/api.ts";
+import type { Saved, State } from "../shared/api.ts";
 import { isId } from "../shared/verifier.ts";
 import { ApiError, client, errorText } from "./client.ts";
-import { button, draw, h } from "./dom.ts";
+import { button, draw, h, toast } from "./dom.ts";
+import { forgetQueue, routinesWithEdits } from "./outbox.ts";
 import { docsPage, homePage, importPage, welcomePage } from "./pages.ts";
 import { routinePage } from "./routine-page.ts";
 import { RoutineStore } from "./store.ts";
@@ -12,6 +13,30 @@ const stores = new Map<string, RoutineStore>();
 let people: State["people"] = null;
 let open: RoutineStore | null = null;
 let visit = 0;
+
+/** The store for a routine that was just loaded, unless one with waiting edits appeared meanwhile. */
+function keep(saved: Saved): RoutineStore {
+  const existing = stores.get(saved.routine.id);
+  if (existing?.unsaved) return existing;
+  const store = new RoutineStore(saved, toast);
+  stores.set(saved.routine.id, store);
+  return store;
+}
+
+/** Sends edits left over from an earlier visit, whichever page is open. */
+async function sendLeftovers(): Promise<void> {
+  for (const id of routinesWithEdits()) {
+    if (stores.get(id)?.unsaved) continue;
+    try {
+      const saved = await client.routine(id);
+      if (routinesWithEdits().includes(id)) keep(saved);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) return;
+      forgetQueue(id);
+      toast("An edit wasn't saved, because the routine was deleted.");
+    }
+  }
+}
 
 async function route(): Promise<void> {
   const current = ++visit;
@@ -41,8 +66,7 @@ async function route(): Promise<void> {
       if (!store?.unsaved) {
         const saved = await client.routine(id);
         if (!isCurrent()) return;
-        store = new RoutineStore(saved);
-        stores.set(id, store);
+        store = keep(saved);
       }
       open = store;
       document.title = store.view.name;
@@ -63,8 +87,8 @@ async function route(): Promise<void> {
 }
 
 window.addEventListener("hashchange", () => void route());
-window.addEventListener("online", () => { for (const store of stores.values()) if (store.unsaved) store.retryNow(); });
+window.addEventListener("online", () => { void sendLeftovers(); for (const store of stores.values()) if (store.unsaved) store.retryNow(); });
 window.addEventListener("beforeunload", (event) => {
-  if ([...stores.values()].some((store) => store.unsaved)) event.preventDefault();
+  if ([...stores.values()].some((store) => store.atRisk)) event.preventDefault();
 });
-void route();
+void route().then(sendLeftovers);

@@ -1,18 +1,25 @@
 // The queue of edits in the browser, against a pretend server with replies held back on purpose.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { applyOps, type Op } from "../src/shared/ops.ts";
-import { newId, type Routine } from "../src/shared/verifier.ts";
+import { applyOps, type Batch, type Op } from "../src/shared/ops.ts";
+import { newId, type Entry, type Routine } from "../src/shared/verifier.ts";
 import { RoutineStore } from "../src/web/store.ts";
 
-type Reply = { url: string; method: string; ops: Op[]; answer: (status: number, body?: unknown) => void; drop: () => void };
+type Reply = { url: string; method: string; id: string; ops: Op[]; answer: (status: number, body?: unknown) => void; drop: () => void };
 let calls: Reply[] = [];
 Object.assign(globalThis, { window: globalThis, document: { hidden: false } });
+/** Works like the browser's: the stored keys are the object's own properties. */
+const storage = Object.create({
+  getItem(key: string) { return Object.hasOwn(this, key) ? (this as Record<string, string>)[key] : null; },
+  setItem(key: string, value: string) { (this as Record<string, string>)[key] = value; },
+  removeItem(key: string) { delete (this as Record<string, string>)[key]; },
+}) as Record<string, string>;
+Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
 globalThis.fetch = ((url: string, init: RequestInit) =>
   new Promise<Response>((resolve, reject) => {
-    const body = typeof init.body === "string" ? (JSON.parse(init.body) as { ops: Op[] }) : { ops: [] };
+    const body = typeof init.body === "string" ? (JSON.parse(init.body) as Batch) : { id: "", ops: [] };
     calls.push({
-      url, method: init.method ?? "GET", ops: body.ops,
+      url, method: init.method ?? "GET", id: body.id, ops: body.ops,
       answer: (status, value) => resolve(new Response(value === undefined ? null : JSON.stringify(value), { status })),
       drop: () => reject(new TypeError("network")),
     });
@@ -31,7 +38,8 @@ const after = (routine: Routine, ops: Op[]): Routine => {
   assert.ok(result.ok);
   return result.value;
 };
-const text = (id: string, value: string): Op => ({ type: "text", id, field: "note", value });
+const text = (id: string, value: string, was = ""): Op => ({ type: "text", id, field: "note", was, value });
+const entry = (value: number): Entry => ({ amount: { unit: "reps", value, to: null }, load: { unit: "none", value: 0 }, note: "" });
 
 let routine: Routine;
 let day: string;
@@ -42,10 +50,8 @@ beforeEach(() => {
   problems = [];
   day = newId();
   routine = { id: newId(), name: "R", note: "", weeks: [{ id: newId(), note: "", days: [{ id: day, name: "D", note: "", exercises: [] }] }] };
-  store = new RoutineStore({ version: 1, routine });
-  store.open(() => {}, (message) => problems.push(message));
-  store.close(); // stops the timer
-  (store as unknown as { onProblem: (message: string) => void }).onProblem = (message) => problems.push(message);
+  for (const key of Object.keys(storage)) delete storage[key];
+  store = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
 });
 
 test("edits show at once and are sent in order", async () => {
@@ -73,6 +79,7 @@ test("a late refresh that removes the edited part doesn't lose the next edit", a
   const deleted = after(routine, [{ type: "remove", id: day }]);
   refresh.answer(200, { version: 2, routine: deleted });
   await polling;
+  assert.equal(store.view.weeks[0]?.days.length, 1, "a refresh from before the edit is ignored");
   first.answer(409, { error: "The part you edited was deleted.", problems: [] });
   (await next()).answer(200, { version: 2, routine: deleted });
   const second = await next();
@@ -117,4 +124,71 @@ test("being signed out keeps the edit", async () => {
   await settle();
   assert.equal(store.status, "signed-out");
   assert.ok(store.unsaved);
+});
+
+test("a refresh from before an edit can't claim that everything is saved", async () => {
+  const polling = poll(store);
+  const refresh = await next();
+  store.edit(text(day, "waiting"));
+  (await next()).drop();
+  await settle();
+  refresh.answer(204);
+  await polling;
+  assert.equal(store.status, "offline");
+  store.retryNow();
+  (await next()).answer(404, { error: "", problems: [] });
+  await settle();
+  assert.equal(store.status, "deleted");
+  assert.equal(problems.length, 1);
+  assert.deepEqual(Object.keys(storage), []);
+});
+
+test("waiting edits survive a reload, and a retry keeps its id", async () => {
+  store.edit(text(routine.id, "kept"));
+  const lost = await next();
+  lost.answer(401, { error: "", problems: [] });
+  await settle();
+  assert.equal(store.atRisk, false);
+  const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  assert.equal(again.view.note, "kept");
+  const sent = await next();
+  assert.deepEqual([sent.id, sent.ops], [lost.id, lost.ops]);
+  sent.answer(200, { version: 2, routine: after(routine, sent.ops) });
+  await settle();
+  assert.equal(again.status, "saved");
+  assert.deepEqual(Object.keys(storage), []);
+});
+
+test("damaged or hostile stored edits are ignored", async () => {
+  const id = newId();
+  storage[`queue:${routine.id}:a`] = "{";
+  storage[`queue:${routine.id}:b`] = JSON.stringify([null, { id, ops: [{ type: "text", id: routine.id, field: "__proto__", was: "", value: "x" }] }, { id: "x", ops: [text(routine.id, "x")] }]);
+  const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  await settle();
+  assert.equal(again.unsaved, false);
+  assert.equal(calls.length, 0);
+});
+
+test("changing many sets still changes the rest when one was deleted", async () => {
+  const sets = [1, 2, 3].map((n) => ({ id: newId(), note: "", entries: [entry(n), entry(n)] as [Entry, Entry] }));
+  const [first, second, third] = sets;
+  assert.ok(first && second && third);
+  routine = after(routine, [{ type: "insert", parentId: day, before: null, kind: "exercise", node: { id: newId(), name: "E", note: "", sets } }]);
+  store = new RoutineStore({ version: 2, routine }, (message) => problems.push(message));
+  store.edit(...sets.map((set, index): Op => ({ type: "entry", id: set.id, person: 0, was: entry(index + 1), entry: entry(9) })));
+  const all = await next();
+  const deleted = after(routine, [{ type: "remove", id: second.id }]);
+  all.answer(409, { error: "", problems: [] });
+  (await next()).answer(200, { version: 3, routine: deleted });
+  let server = deleted;
+  for (const [index, set] of [first, third].entries()) {
+    const part = await next();
+    assert.deepEqual(part.ops.map((op) => op.type === "entry" && op.id), [set.id]);
+    server = after(server, part.ops);
+    part.answer(200, { version: 4 + index, routine: server });
+  }
+  await settle();
+  assert.equal(store.status, "saved");
+  assert.deepEqual(store.view.weeks[0]?.days[0]?.exercises[0]?.sets.map((set) => set.entries[0].amount.value), [9, 9]);
+  assert.equal(problems.length, 1);
 });
