@@ -137,8 +137,9 @@ export function importPage(main: HTMLElement, people: People): void {
     const create = button("Create routine", async () => {
       create.disabled = true;
       try {
-        const saved = await client.import(await importId(markdown), markdown);
-        await importDone(markdown);
+        const id = await importId(markdown);
+        const saved = await client.import(id, markdown);
+        await importDone(markdown, id);
         location.hash = `#/r/${saved.routine.id}`;
       } catch (error) {
         create.disabled = false;

@@ -70,6 +70,7 @@ export function forgetQueue(routineId: string): void {
   for (const key of keysOf(routineId)) localStorage.removeItem(key);
 }
 
+/** Only for ids the browser refused to store. Otherwise the storage decides, because all tabs share it. */
 const importIds = new Map<string, string>();
 
 /** Every text has its own key, so an import in one tab can't disturb one in another. */
@@ -78,31 +79,31 @@ async function importKey(markdown: string): Promise<string> {
   return `import:${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+function storedImport(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
 /** The id to import this text under. The same text gets the same id until an import succeeds. */
 export async function importId(markdown: string): Promise<string> {
   const key = await importKey(markdown);
-  let id: string | null | undefined = importIds.get(key);
-  try {
-    id ??= localStorage.getItem(key);
-  } catch {
-    // Storage is blocked. The copy in memory still helps until the page is reloaded.
-  }
-  if (!isId(id)) id = newId();
-  importIds.set(key, id);
+  const known = storedImport(key) ?? importIds.get(key);
+  const id = isId(known) ? known : newId();
   try {
     localStorage.setItem(key, id);
+    importIds.delete(key);
   } catch {
-    // As above.
+    importIds.set(key, id);
   }
   return id;
 }
 
-export async function importDone(markdown: string): Promise<void> {
+/** Forgets the id, unless another tab has started importing the same text again under a new one. */
+export async function importDone(markdown: string, id: string): Promise<void> {
   const key = await importKey(markdown);
-  importIds.delete(key);
-  try {
-    localStorage.removeItem(key);
-  } catch {
-    // Nothing was stored.
-  }
+  if (importIds.get(key) === id) importIds.delete(key);
+  if (storedImport(key) === id) localStorage.removeItem(key);
 }

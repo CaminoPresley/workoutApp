@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { applyOps, type Batch, type Op } from "../src/shared/ops.ts";
 import { newId, type Day, type Entry, type Routine, type Week } from "../src/shared/verifier.ts";
+import * as outbox from "../src/web/outbox.ts";
 import { RoutineStore } from "../src/web/store.ts";
 
 type Reply = { url: string; method: string; id: string; ops: Op[]; answer: (status: number, body?: unknown) => void; drop: () => void };
@@ -287,4 +288,33 @@ test("a waiting edit that already arrived isn't shown over what came after it", 
   assert.equal(again.view.note, "newer");
   assert.deepEqual(problems, []);
   assert.deepEqual(Object.keys(storage), []);
+});
+
+test("tabs importing the same text share its id, and a finished import only forgets its own", async () => {
+  // Loading the file again under another address gives a second tab with its own memory.
+  const address = "../src/web/outbox.ts?other-tab";
+  const other = (await import(address)) as typeof outbox;
+  const id = await outbox.importId("text");
+  assert.equal(await outbox.importId("text"), id);
+  assert.equal(await other.importId("text"), id);
+  assert.notEqual(await other.importId("something else"), id);
+  await other.importDone("text", id);
+  const second = await other.importId("text");
+  assert.notEqual(second, id, "the first import is finished");
+  await outbox.importDone("text", id);
+  assert.equal(await outbox.importId("text"), second, "a late reply leaves the newer id alone");
+});
+
+test("an import keeps its id when the browser can't store it", async () => {
+  const proto = Object.getPrototypeOf(storage) as { setItem: unknown };
+  const real = proto.setItem;
+  proto.setItem = () => { throw new Error("full"); };
+  try {
+    const id = await outbox.importId("not stored");
+    assert.equal(await outbox.importId("not stored"), id);
+    await outbox.importDone("not stored", id);
+    assert.notEqual(await outbox.importId("not stored"), id);
+  } finally {
+    proto.setItem = real;
+  }
 });

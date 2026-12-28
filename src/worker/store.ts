@@ -7,6 +7,7 @@ import { HttpError } from "./http.ts";
 
 export const MAX_ROUTINES = 100;
 const EDIT_ATTEMPTS = 6;
+/** An edit whose reply got lost is recognized on a retry for this many later edits. */
 const REMEMBERED_EDITS = 200;
 
 const notFound = (): HttpError => new HttpError(404, "This routine doesn't exist. It may have been deleted.");
