@@ -18,5 +18,6 @@ import type { Problem, Routine } from "./verifier.ts";
 export type RoutineSummary = { id: string; name: string; weeks: number; days: number; updatedAt: number };
 /** `people` is null until the names have been set for the first time. */
 export type State = { people: [string, string] | null; routines: RoutineSummary[] };
-export type Saved = { version: number; routine: Routine };
+/** `recent` has the ids of the last edits in this copy, so the browser knows which waiting edits already arrived. */
+export type Saved = { version: number; routine: Routine; recent: string[] };
 export type Failure = { error: string; problems: Problem[] };

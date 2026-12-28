@@ -45,8 +45,8 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
   const setIndex = exercise?.sets.findIndex((item) => item.id === setId) ?? -1;
   const set = exercise?.sets[setIndex];
   if (!exercise || !set) return;
-  // What every set was when this opened. Saving only changes what is different from this. After a
-  // conflict, just the parts that were shown to this person move on to the newer value.
+  // Every set as this person last saw it: when this opened, or in the message about a conflict.
+  // Saving only changes what is different from this.
   const base = new Map(exercise.sets.map((item) => [item.id, structuredClone(item.entries)]));
   const all = [...base.keys()];
   const first = set.entries[person];
@@ -125,12 +125,13 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
           const mismatch = after("amount").unit === "skip" && after("load").unit !== "none";
           if (clashes.length > 0 || mismatch) {
             news.push(`Set ${sets.indexOf(item) + 1} for ${people[who]} is now ${describe(now)}.`);
-            // Fields this person didn't touch show the newer value, unless it can't go with theirs.
-            // With more sets chosen they stay as they are, or the newer value would be copied to those.
-            if (onlyThis) draft = { amount: mismatch ? entry.amount : after("amount"), load: mismatch ? entry.load : after("load"), note: after("note") };
-            const seen = structuredClone(now);
-            for (const key of clashes) Object.assign(was, { [key]: seen[key] });
-            if (mismatch) Object.assign(was, { amount: seen.amount, load: seen.load });
+            // Fields this person didn't touch show the newer value. Not the numbers when more sets are
+            // chosen, or they would be copied to those, and not when they can't go with a skip.
+            const typedNumbers = !equal(entry.amount, was.amount) || !equal(entry.load, was.load);
+            const skips = entry.amount.unit === "skip" || now.amount.unit === "skip";
+            const numbers = !onlyThis || (typedNumbers && skips) ? entry : { amount: after("amount"), load: after("load") };
+            if (main) draft = { amount: numbers.amount, load: numbers.load, note: after("note") };
+            base.get(item.id)?.splice(who, 1, structuredClone(now));
           }
           ops.push({ type: "entry", id: item.id, person: who, was: structuredClone(was), entry: wanted });
         }

@@ -78,7 +78,7 @@ export async function addRoutine(db: D1Database, routine: Routine): Promise<Save
     .prepare("INSERT INTO routines (id, doc, version, updated_at) SELECT ?, ?, 1, ? WHERE (SELECT count(*) FROM routines) < ? ON CONFLICT (id) DO NOTHING")
     .bind(routine.id, JSON.stringify(routine), Date.now(), MAX_ROUTINES)
     .run();
-  if (meta.changes === 1) return { version: 1, routine };
+  if (meta.changes === 1) return { version: 1, routine, recent: [] };
   // A retry after a lost reply finds the routine it already made.
   const existing = await db.prepare("SELECT 1 FROM routines WHERE id = ?").bind(routine.id).first();
   const saved = existing && (await readRoutine(db, routine.id));
@@ -89,27 +89,30 @@ export async function addRoutine(db: D1Database, routine: Routine): Promise<Save
 /** Null means the caller already has the current version. */
 export async function readRoutine(db: D1Database, id: string, since: number | null = null): Promise<Saved | null> {
   const row = await db
-    .prepare("SELECT version, CASE WHEN version = ? THEN NULL ELSE doc END AS doc FROM routines WHERE id = ?")
+    .prepare("SELECT version, CASE WHEN version = ? THEN NULL ELSE doc END AS doc, recent FROM routines WHERE id = ?")
     .bind(since, id)
-    .first<{ version: number; doc: string | null }>();
+    .first<{ version: number; doc: string | null; recent: string }>();
   if (!row) throw notFound();
-  return row.doc === null ? null : { version: row.version, routine: fromDoc(id, row.doc) };
+  return row.doc === null ? null : { version: row.version, routine: fromDoc(id, row.doc), recent: idsIn(row.recent) };
 }
+
+const idsIn = (recent: string): string[] => recent.split(",").filter(isId);
 
 /** Applies edits to the newest copy. If someone else saved in between, starts over from theirs. */
 export async function editRoutine(db: D1Database, id: string, batch: Batch): Promise<Saved> {
   for (let attempt = 0; attempt < EDIT_ATTEMPTS; attempt++) {
     const row = await db.prepare("SELECT version, doc, recent FROM routines WHERE id = ?").bind(id).first<{ version: number; doc: string; recent: string }>();
     if (!row) throw notFound();
-    const recent = row.recent === "" ? [] : row.recent.split(",");
-    if (recent.includes(batch.id)) return { version: row.version, routine: fromDoc(id, row.doc) };
+    const recent = idsIn(row.recent);
+    if (recent.includes(batch.id)) return { version: row.version, routine: fromDoc(id, row.doc), recent };
     // The whole result is checked after the edit, so it isn't also checked before.
     const routine = valid(applyOrConflict(JSON.parse(row.doc) as Routine, batch.ops));
+    const remembered = [batch.id, ...recent].slice(0, REMEMBERED_EDITS);
     const { meta } = await db
       .prepare("UPDATE routines SET doc = ?, version = version + 1, updated_at = ?, recent = ? WHERE id = ? AND version = ?")
-      .bind(JSON.stringify(routine), Date.now(), [batch.id, ...recent].slice(0, REMEMBERED_EDITS).join(","), id, row.version)
+      .bind(JSON.stringify(routine), Date.now(), remembered.join(","), id, row.version)
       .run();
-    if (meta.changes === 1) return { version: row.version + 1, routine };
+    if (meta.changes === 1) return { version: row.version + 1, routine, recent: remembered };
   }
   throw new HttpError(503, "This routine is being changed a lot right now. Try again.");
 }

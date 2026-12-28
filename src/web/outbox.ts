@@ -70,36 +70,38 @@ export function forgetQueue(routineId: string): void {
   for (const key of keysOf(routineId)) localStorage.removeItem(key);
 }
 
-const IMPORT = "import";
-let lastImport: { print: string; id: string } | null = null;
+const importIds = new Map<string, string>();
 
-async function fingerprint(text: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+/** Every text has its own key, so an import in one tab can't disturb one in another. */
+async function importKey(markdown: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(markdown)));
+  return `import:${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** The id to import this text under. The same text gets the same id until an import succeeds. */
 export async function importId(markdown: string): Promise<string> {
-  const print = await fingerprint(markdown);
+  const key = await importKey(markdown);
+  let id: string | null | undefined = importIds.get(key);
   try {
-    const [storedPrint, id] = (localStorage.getItem(IMPORT) ?? "").split(":");
-    if (storedPrint === print && isId(id)) return id;
+    id ??= localStorage.getItem(key);
   } catch {
     // Storage is blocked. The copy in memory still helps until the page is reloaded.
   }
-  if (lastImport?.print !== print) lastImport = { print, id: newId() };
+  if (!isId(id)) id = newId();
+  importIds.set(key, id);
   try {
-    localStorage.setItem(IMPORT, `${print}:${lastImport.id}`);
+    localStorage.setItem(key, id);
   } catch {
     // As above.
   }
-  return lastImport.id;
+  return id;
 }
 
-export function importDone(): void {
-  lastImport = null;
+export async function importDone(markdown: string): Promise<void> {
+  const key = await importKey(markdown);
+  importIds.delete(key);
   try {
-    localStorage.removeItem(IMPORT);
+    localStorage.removeItem(key);
   } catch {
     // Nothing was stored.
   }

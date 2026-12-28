@@ -51,7 +51,7 @@ beforeEach(() => {
   day = newId();
   routine = { id: newId(), name: "R", note: "", weeks: [{ id: newId(), note: "", days: [{ id: day, name: "D", note: "", exercises: [] }] }] };
   for (const key of Object.keys(storage)) delete storage[key];
-  store = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  store = new RoutineStore({ version: 1, routine, recent: [] }, (message) => problems.push(message));
 });
 
 test("edits show at once and are sent in order", async () => {
@@ -61,10 +61,10 @@ test("edits show at once and are sent in order", async () => {
   const first = await next();
   assert.equal(calls.length, 0, "one at a time");
   routine = after(routine, first.ops);
-  first.answer(200, { version: 2, routine });
+  first.answer(200, { version: 2, routine, recent: [] });
   const second = await next();
   routine = after(routine, second.ops);
-  second.answer(200, { version: 3, routine });
+  second.answer(200, { version: 3, routine, recent: [] });
   await settle();
   assert.equal(store.status, "saved");
   assert.equal(store.view.weeks[0]?.days[0]?.note, "one");
@@ -77,15 +77,15 @@ test("a late refresh that removes the edited part doesn't lose the next edit", a
   store.edit(text(routine.id, "must survive"));
   const first = await next();
   const deleted = after(routine, [{ type: "remove", id: day, kind: "day", was: (routine.weeks[0] as Week).days[0] as Day }]);
-  refresh.answer(200, { version: 2, routine: deleted });
+  refresh.answer(200, { version: 2, routine: deleted, recent: [] });
   await polling;
   assert.equal(store.view.weeks[0]?.days.length, 1, "a refresh from before the edit is ignored");
   first.answer(409, { error: "The part you edited was deleted.", problems: [] });
-  (await next()).answer(200, { version: 2, routine: deleted });
+  (await next()).answer(200, { version: 2, routine: deleted, recent: [] });
   const second = await next();
   assert.equal(second.method, "POST");
   assert.deepEqual(second.ops, [text(routine.id, "must survive")]);
-  second.answer(200, { version: 3, routine: after(deleted, second.ops) });
+  second.answer(200, { version: 3, routine: after(deleted, second.ops), recent: [] });
   await settle();
   assert.equal(store.status, "saved");
   assert.equal(store.view.note, "must survive");
@@ -97,9 +97,9 @@ test("an old refresh never replaces something newer", async () => {
   const refresh = await next();
   store.edit(text(routine.id, "new"));
   const sent = await next();
-  sent.answer(200, { version: 3, routine: after(routine, sent.ops) });
+  sent.answer(200, { version: 3, routine: after(routine, sent.ops), recent: [] });
   await settle();
-  refresh.answer(200, { version: 2, routine });
+  refresh.answer(200, { version: 2, routine, recent: [] });
   await polling;
   assert.equal(store.view.note, "new");
 });
@@ -113,7 +113,7 @@ test("a dropped connection keeps the edit and sends it again", async () => {
   assert.ok(store.unsaved);
   store.retryNow();
   const again = await next();
-  again.answer(200, { version: 2, routine: after(routine, again.ops) });
+  again.answer(200, { version: 2, routine: after(routine, again.ops), recent: [] });
   await settle();
   assert.equal(store.status, "saved");
 });
@@ -149,11 +149,11 @@ test("waiting edits survive a reload, and a retry keeps its id", async () => {
   lost.answer(401, { error: "", problems: [] });
   await settle();
   assert.equal(store.atRisk, false);
-  const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  const again = new RoutineStore({ version: 1, routine, recent: [] }, (message) => problems.push(message));
   assert.equal(again.view.note, "kept");
   const sent = await next();
   assert.deepEqual([sent.id, sent.ops], [lost.id, lost.ops]);
-  sent.answer(200, { version: 2, routine: after(routine, sent.ops) });
+  sent.answer(200, { version: 2, routine: after(routine, sent.ops), recent: [] });
   await settle();
   assert.equal(again.status, "saved");
   assert.deepEqual(Object.keys(storage), []);
@@ -163,7 +163,7 @@ test("damaged or hostile stored edits are ignored", async () => {
   const id = newId();
   storage[`queue:${routine.id}:a`] = "{";
   storage[`queue:${routine.id}:b`] = JSON.stringify([null, { id, ops: [{ type: "text", id: routine.id, field: "__proto__", was: "", value: "x" }] }, { id: "x", ops: [text(routine.id, "x")] }]);
-  const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  const again = new RoutineStore({ version: 1, routine, recent: [] }, (message) => problems.push(message));
   await settle();
   assert.equal(again.unsaved, false);
   assert.equal(calls.length, 0);
@@ -174,23 +174,23 @@ test("changing many sets still changes the rest when one was deleted", async () 
   const [first, second, third] = sets;
   assert.ok(first && second && third);
   routine = after(routine, [{ type: "insert", parentId: day, before: null, kind: "exercise", node: { id: newId(), name: "E", note: "", sets } }]);
-  store = new RoutineStore({ version: 2, routine }, (message) => problems.push(message));
+  store = new RoutineStore({ version: 2, routine, recent: [] }, (message) => problems.push(message));
   store.edit(...sets.map((set, index): Op => ({ type: "entry", id: set.id, person: 0, was: entry(index + 1), entry: entry(9) })));
   const all = await next();
   const deleted = after(routine, [{ type: "remove", id: second.id, kind: "set", was: second }]);
   all.answer(409, { error: "", problems: [] });
-  (await next()).answer(200, { version: 3, routine: deleted });
+  (await next()).answer(200, { version: 3, routine: deleted, recent: [] });
   let server = deleted;
   for (const [index, set] of sets.entries()) {
     const part = await next();
     assert.deepEqual(part.ops.map((op) => op.type === "entry" && op.id), [set.id]);
     if (set === second) {
       part.answer(409, { error: "", problems: [] });
-      (await next()).answer(200, { version: 3 + index, routine: server });
+      (await next()).answer(200, { version: 3 + index, routine: server, recent: [] });
       continue;
     }
     server = after(server, part.ops);
-    part.answer(200, { version: 4 + index, routine: server });
+    part.answer(200, { version: 4 + index, routine: server, recent: [] });
   }
   await settle();
   assert.equal(store.status, "saved");
@@ -207,7 +207,7 @@ test("another tab opening the routine never removes the only stored copy", async
   assert.ok(key);
   storage[`queue:${routine.id}:othertab`] = storage[key] as string;
   delete storage[key];
-  const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+  const again = new RoutineStore({ version: 1, routine, recent: [] }, (message) => problems.push(message));
   assert.ok(again.unsaved);
   assert.equal(Object.keys(storage).length, 1);
   assert.match(Object.values(storage)[0] ?? "", /kept/);
@@ -220,7 +220,7 @@ test("when the browser can't store edits, the old copy stays and leaving is flag
   const real = proto.setItem;
   proto.setItem = () => { throw new Error("full"); };
   try {
-    const again = new RoutineStore({ version: 1, routine }, (message) => problems.push(message));
+    const again = new RoutineStore({ version: 1, routine, recent: [] }, (message) => problems.push(message));
     assert.ok(storage[other]);
     assert.ok(again.atRisk);
   } finally {
@@ -232,10 +232,10 @@ test("an edit that may already be saved is retried under its own id, even when i
   const batch = { id: newId(), ops: [text(routine.id, "mine"), text(day, "mine")] };
   storage[`queue:${routine.id}:a`] = JSON.stringify([batch]);
   const theirs = after(routine, [text(routine.id, "theirs")]);
-  const again = new RoutineStore({ version: 3, routine: theirs }, (message) => problems.push(message));
+  const again = new RoutineStore({ version: 3, routine: theirs, recent: [] }, (message) => problems.push(message));
   const sent = await next();
   assert.equal(sent.id, batch.id);
-  sent.answer(200, { version: 3, routine: theirs });
+  sent.answer(200, { version: 3, routine: theirs, recent: [] });
   await settle();
   assert.equal(again.status, "saved");
   assert.equal(again.view.note, "theirs");
@@ -251,17 +251,17 @@ test("a waiting change that only partly fits still shows, so the next edit start
   storage[`queue:${routine.id}:a`] = JSON.stringify([{ id: newId(), ops: [change(first.id, 8, 11), change(second.id, 8, 11)] }]);
   let server = after(routine, [change(second.id, 8, 12)]);
   let version = 3;
-  const again = new RoutineStore({ version, routine: server }, (message) => problems.push(message));
+  const again = new RoutineStore({ version, routine: server, recent: [] }, (message) => problems.push(message));
   const reps = () => again.view.weeks[0]?.days[0]?.exercises[0]?.sets.map((set) => set.entries[0].amount.value);
   const batch = await next();
   assert.deepEqual(reps(), [11, 12]);
   assert.equal(again.edit(change(first.id, 11, 14)), null);
   // From here on, a server that does what the real one does.
   for (let call: Reply | undefined = batch; call; await settle(), call = calls.shift()) {
-    if (call.method === "GET") { call.answer(200, { version, routine: server }); continue; }
+    if (call.method === "GET") { call.answer(200, { version, routine: server, recent: [] }); continue; }
     try {
       server = after(server, call.ops);
-      call.answer(200, { version: ++version, routine: server });
+      call.answer(200, { version: ++version, routine: server, recent: [] });
     } catch {
       call.answer(409, { error: "", problems: [] });
     }
@@ -269,4 +269,22 @@ test("a waiting change that only partly fits still shows, so the next edit start
   assert.deepEqual(reps(), [14, 12]);
   assert.equal(again.status, "saved");
   assert.equal(problems.length, 1);
+});
+
+test("a waiting edit that already arrived isn't shown over what came after it", async () => {
+  const batch = { id: newId(), ops: [text(routine.id, "mine"), text(day, "mine")] };
+  storage[`queue:${routine.id}:a`] = JSON.stringify([batch]);
+  // It arrived, only the reply got lost. Then the other person put the first note back.
+  const server = after(after(routine, batch.ops), [text(routine.id, "", "mine")]);
+  const again = new RoutineStore({ version: 3, routine: server, recent: [newId(), batch.id] }, (message) => problems.push(message));
+  assert.equal(again.view.note, "");
+  assert.equal(again.edit(text(routine.id, "newer")), null);
+  const sent = await next();
+  assert.deepEqual(sent.ops, [text(routine.id, "newer")]);
+  sent.answer(200, { version: 4, routine: after(server, sent.ops), recent: [sent.id, batch.id] });
+  await settle();
+  assert.equal(again.status, "saved");
+  assert.equal(again.view.note, "newer");
+  assert.deepEqual(problems, []);
+  assert.deepEqual(Object.keys(storage), []);
 });

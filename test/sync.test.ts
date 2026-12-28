@@ -1,8 +1,9 @@
-// Two phones making random edits over a bad connection, against a server that follows the same
+// Two phones making random edits over a bad connection, sometimes reloading the page, against a server that follows the same
 // rules as the real one. Whatever happens, both must end up showing what the server has, every
 // edit must either reach the server exactly once or be reported to the person who made it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Saved } from "../src/shared/api.ts";
 import { applyOps, cloneNode, GoneError, type Batch, type Op } from "../src/shared/ops.ts";
 import { newId, type Entry, type Exercise, type Routine } from "../src/shared/verifier.ts";
 import { RoutineStore } from "../src/web/store.ts";
@@ -29,23 +30,26 @@ class Server {
   version = 1;
   edits = 0;
   routine: Routine;
-  readonly applied = new Map<string, number>();
+  readonly applied = new Set<string>();
   constructor(routine: Routine) {
     this.routine = routine;
   }
+  get saved(): Saved {
+    return { version: this.version, routine: this.routine, recent: [...this.applied] };
+  }
   handle(url: string, init: RequestInit): Response {
     const reply = (status: number, body?: unknown): Response => new Response(body === undefined ? null : JSON.stringify(body), { status });
-    const current = { version: this.version, routine: this.routine };
-    if (init.method === "GET") return url.endsWith(`since=${this.version}`) ? reply(204) : reply(200, current);
+    if (init.method === "GET") return url.endsWith(`since=${this.version}`) ? reply(204) : reply(200, this.saved);
     const batch = JSON.parse(init.body as string) as Batch;
-    if (this.applied.has(batch.id)) return reply(200, current);
+    if (this.applied.has(batch.id)) return reply(200, this.saved);
     try {
       const result = applyOps(this.routine, batch.ops);
       if (!result.ok) return reply(400, { error: "invalid", problems: result.problems });
       this.routine = result.value;
       this.edits += batch.ops.length;
-      this.applied.set(batch.id, ++this.version);
-      return reply(200, { version: this.version, routine: this.routine });
+      this.applied.add(batch.id);
+      this.version++;
+      return reply(200, this.saved);
     } catch (error) {
       assert.ok(error instanceof GoneError);
       return reply(409, { error: "conflict", problems: [] });
@@ -73,8 +77,8 @@ function randomEdit(view: Routine, pick: (below: number) => number): Op[] {
 }
 
 test("two phones always end up the same as the server", async () => {
-  const kept: Record<string, string> = {};
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => kept[key] ?? null, setItem: () => {}, removeItem: () => {} } });
+  const kept = Object.create({ getItem: (key: string) => kept[key] ?? null, setItem: () => {}, removeItem: () => {} }) as Record<string, string>;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: kept });
   Object.assign(globalThis, { window: globalThis, document: { hidden: false } });
   let conflicts = 0;
   for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -82,27 +86,45 @@ test("two phones always end up the same as the server", async () => {
     const routine: Routine = { id: newId(), name: "R", note: "", weeks: [{ id: newId(), note: "", days: [{ id: newId(), name: "D", note: "", exercises: [exercise(), exercise()] }] }] };
     const server = new Server(routine);
     let quality = 3;
-    const waiting: (() => void)[] = [];
+    let waiting: { post: string; run: () => void; arrive: () => void }[] = [];
     globalThis.fetch = ((url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
       const fate = pick(quality);
-      waiting.push(() => {
+      const post = typeof init.body === "string" ? (JSON.parse(init.body) as Batch).id : "";
+      waiting.push({ post, arrive: () => void server.handle(url, init), run: () => {
         // The request is lost, or it arrives and only the answer is lost, or all goes well.
         if (quality > 1 && fate === 0) return reject(new TypeError("request lost"));
         const response = server.handle(url, init);
         if (quality > 1 && fate === 1 && pick(2) === 0) return reject(new TypeError("answer lost"));
         resolve(response);
-      });
+      } });
     })) as typeof fetch;
     const deliver = async (): Promise<void> => {
-      waiting.splice(pick(waiting.length), 1)[0]?.();
+      waiting.splice(pick(waiting.length), 1)[0]?.run();
       await settle();
     };
 
     let made = 0;
     const told = [0, 0];
-    const phones = [0, 1].map((n) => new RoutineStore({ version: 1, routine }, () => void (told[n] = (told[n] ?? 0) + 1)));
+    const open = (n: number, saved: Saved): RoutineStore => new RoutineStore(saved, () => void (told[n] = (told[n] ?? 0) + 1));
+    const phones = [0, 1].map((n) => open(n, server.saved));
     const poll = (store: RoutineStore): void => void (store as unknown as { poll: () => Promise<void> }).poll();
+    /** The page closes with a request on its way, which may still arrive, and opens again. */
+    const reload = (n: number): void => {
+      const old = phones[n] as unknown as { queue: Batch[]; retryTimer: number };
+      const queue = old.queue;
+      const mine = waiting.filter((item) => queue.some((batch) => batch.id === item.post));
+      waiting = waiting.filter((item) => !mine.includes(item));
+      for (const item of mine) if (pick(2) === 0) item.arrive();
+      old.queue = [];
+      clearTimeout(old.retryTimer);
+      const key = `queue:${routine.id}:before`;
+      kept[key] = JSON.stringify(queue);
+      phones[n] = open(n, server.saved);
+      delete kept[key];
+      for (const op of queue.filter((batch) => server.applied.has(batch.id))) assert.ok(!(phones[n] as unknown as { queue: Batch[] }).queue.some((batch) => batch.id === op.id), `seed ${seed}: a saved edit is still waiting`);
+    };
     for (let i = 0; i < EDITS; i++) {
+      if (pick(8) === 0) reload(pick(2));
       const phone = phones[pick(2)] as RoutineStore;
       const ops = randomEdit(phone.view, pick);
       // What the phone shows is always something it can edit without a complaint.

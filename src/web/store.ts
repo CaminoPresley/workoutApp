@@ -32,6 +32,7 @@ export class RoutineStore {
     this.view = saved.routine;
     this.onProblem = onProblem;
     ({ queue: this.queue, stored: this.stored } = takeQueue(saved.routine.id));
+    this.dropArrived(saved);
     if (this.queue.length) {
       this.rebuild();
       void this.send();
@@ -163,7 +164,14 @@ export class RoutineStore {
 
   private accept(saved: Saved): void {
     if (saved.version >= this.saved.version) this.saved = saved;
+    this.dropArrived(saved);
     this.rebuild();
+  }
+
+  /** An edit whose reply got lost is already in the saved copy. It mustn't be shown on top of it again. */
+  private dropArrived({ recent }: Saved): void {
+    const waiting = this.queue.filter((batch) => !recent.includes(batch.id));
+    if (waiting.length < this.queue.length) this.setQueue(waiting);
   }
 
   /**

@@ -467,3 +467,76 @@ test("deleting the open set doesn't block the change to the others", async ({ pa
   await expect(page.getByText("The set you opened was deleted.")).toBeVisible();
   await saved(page);
 });
+
+test("a skip against typed reps can be replaced for all sets", async ({ page }, info) => {
+  const other = await twoPhones(page, `Skip reps ${info.project.name}`, 2, "135 lb");
+  await cell(page, "Row", 1, "Alex").click();
+  await field(page, "Amount").fill("11");
+  await page.getByRole("radio", { name: "All sets" }).check();
+  await cell(other, "Row", 1, "Alex").click();
+  await other.getByRole("radio", { name: "Skip" }).check();
+  await save(other);
+  await shows(page, 1, "Skip");
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now skip");
+  await save(page);
+  for (const set of [1, 2]) await shows(page, set, "11 reps", "135 lb");
+  await saved(page);
+});
+
+test("after a conflict, a number can be put back to what it was at first", async ({ page }, info) => {
+  const other = await twoPhones(page, `Put back ${info.project.name}`, 1, "135 lb");
+  await cell(page, "Row", 1, "Alex").click();
+  await field(page, "Amount").fill("11");
+  await cell(other, "Row", 1, "Alex").click();
+  await field(other, "Amount").fill("12");
+  await field(other, "Load").fill("155");
+  await save(other);
+  await shows(page, 1, "12 reps", "155 lb");
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now 12 reps, 155 lb.");
+  await expect(field(page, "Amount")).toHaveValue("11");
+  await expect(field(page, "Load")).toHaveValue("155");
+  await field(page, "Load").fill("135");
+  await save(page);
+  await shows(page, 1, "11 reps", "135 lb");
+  await saved(page);
+});
+
+test("a note conflict on a set that is now skipped keeps the skip", async ({ page }, info) => {
+  const other = await twoPhones(page, `Skip note ${info.project.name}`, 1, "135 lb");
+  await cell(page, "Row", 1, "Alex").click();
+  await page.getByRole("textbox", { name: "Note for Alex" }).fill("mine");
+  await cell(other, "Row", 1, "Alex").click();
+  await other.getByRole("radio", { name: "Skip" }).check();
+  await other.getByRole("textbox", { name: "Note for Alex" }).fill("theirs");
+  await save(other);
+  await shows(page, 1, "Skip", "theirs");
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now skip");
+  await save(page);
+  await shows(page, 1, "Skip", "mine");
+  await saved(page);
+});
+
+test("an import finishing in another tab doesn't disturb a retry", async ({ page, context }, info) => {
+  const lost = `Retry ${info.project.name}`;
+  const attempt = async (on: Page, name: string): Promise<void> => {
+    await on.goto("/#/import");
+    await on.reload();
+    await on.getByText("Paste the text instead").click();
+    await on.getByLabel("Routine text").fill(example.replace("Push Pull Legs", name));
+    await on.getByRole("button", { name: "Check it" }).click();
+    await on.getByRole("button", { name: "Create routine" }).click();
+  };
+  await page.route("**/api/import*", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  await attempt(page, lost);
+  await expect(page.getByText("Can't reach the site")).toBeVisible();
+  const other = await context.newPage();
+  await attempt(other, `Elsewhere ${info.project.name}`);
+  await expect(other.getByRole("heading", { level: 1, name: "Elsewhere" })).toBeVisible();
+  await attempt(page, lost);
+  await expect(page.getByRole("heading", { level: 1, name: lost })).toBeVisible();
+  await page.getByRole("link", { name: "Back to your routines" }).click();
+  await expect(page.getByRole("link", { name: lost })).toHaveCount(1);
+});
