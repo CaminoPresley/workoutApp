@@ -1,0 +1,29 @@
+{
+  "name": "workout-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@fontsource/barlow-condensed": "^6.0.1",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
+  },
+  "description": "A shared workout plan for two people",
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "dev": "node scripts/dev.ts",
+    "typecheck": "tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.worker.json && tsc -p tsconfig.node.json",
+    "test": "npm run build && node --test \"test/*.test.ts\"",
+    "test:browser": "playwright test",
+    "check:bundle": "node scripts/check-bundle.ts"
+  }
+}
