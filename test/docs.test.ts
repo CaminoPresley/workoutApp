@@ -5,8 +5,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { docsZip, personalize } from "../src/web/docs-files.ts";
-import { VERSION_LINE } from "../src/shared/verifier.ts";
+import { docsZip, personalize } from "../frontEnd/docs-files.ts";
+import { VERSION_LINE } from "../shared/verifier.ts";
 
 const root = join(import.meta.dirname, "..");
 const folder = mkdtempSync(join(tmpdir(), "workout-docs-"));

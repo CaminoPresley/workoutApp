@@ -4,11 +4,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getPlatformProxy } from "wrangler";
-import type { Failure, Saved, State } from "../src/shared/api.ts";
-import { MAX_OPS, type Op } from "../src/shared/ops.ts";
-import { LIMITS, newId, writeMarkdown, type Entry, type Exercise, type Routine, type WorkoutSet } from "../src/shared/verifier.ts";
-import { createApp, type AppEnv } from "../src/worker/app.ts";
-import { MAX_ROUTINES } from "../src/worker/store.ts";
+import type { Failure, Saved, State } from "../shared/api.ts";
+import { MAX_OPS, type Op } from "../shared/ops.ts";
+import { LIMITS, newId, writeMarkdown, type Entry, type Exercise, type Routine, type WorkoutSet } from "../shared/verifier.ts";
+import { createApp, type AppEnv } from "../backEnd/app.ts";
+import { MAX_ROUTINES } from "../backEnd/store.ts";
 
 const SITE = "https://workout.example";
 const PEOPLE: [string, string] = ["Ann", "Ben"];
@@ -24,8 +24,8 @@ before(async () => {
   const proxy = await getPlatformProxy<Pick<AppEnv, "DB">>({ configPath: root("wrangler.jsonc"), persist: false, envFiles: [], remoteBindings: false });
   dispose = proxy.dispose;
   env = { DB: proxy.env.DB, ASSETS: { fetch: async () => new Response("page", { headers: { "Cache-Control": "public, max-age=9", ETag: '"1"' } }) } };
-  for (const file of (await readdir(root("migrations"))).sort()) {
-    const sql = await readFile(root(`migrations/${file}`), "utf8");
+  for (const file of (await readdir(root("backEnd/migrations"))).sort()) {
+    const sql = await readFile(root(`backEnd/migrations/${file}`), "utf8");
     for (const statement of sql.split(";")) if (statement.trim()) await env.DB.prepare(statement).run();
   }
   console.error = (...args: unknown[]) => void (logged += `${args.join(" ")}\n`);

@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { exportJWK, exportSPKI, generateKeyPair, SignJWT, UnsecuredJWT, type JWTPayload } from "jose";
-import dev from "../src/worker/dev.ts";
-import app from "../src/worker/index.ts";
-import type { AccessEnv } from "../src/worker/access.ts";
+import dev from "../backEnd/dev.ts";
+import app from "../backEnd/index.ts";
+import type { AccessEnv } from "../backEnd/access.ts";
 
 const SITE = "https://workout.example";
 const TEAM = "test-team.cloudflareaccess.com";
@@ -63,7 +63,7 @@ const ask = (jwt: string | null, path = "/", settings = env()): Promise<Response
   app.fetch(new Request(SITE + path, { headers: jwt === null ? {} : { "Cf-Access-Jwt-Assertion": jwt } }), settings);
 
 async function refused(status: number, jwt: string | null, settings = env()): Promise<void> {
-  for (const path of ["/", "/js/web/main.js", "/api/state", "/api/nothing"]) {
+  for (const path of ["/", "/js/frontEnd/main.js", "/api/state", "/api/nothing"]) {
     const response = await ask(jwt, path, settings);
     assert.equal(response.status, status, path);
     assert.match(response.headers.get("Content-Security-Policy") ?? "", /default-src 'none'/);

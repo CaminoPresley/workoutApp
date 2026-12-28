@@ -6,8 +6,8 @@
     "noEmit": false,
     "allowImportingTsExtensions": false,
     "rewriteRelativeImportExtensions": true,
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "dist/js"
   },
-  "include": ["src/web", "src/shared/verifier.ts", "src/shared/ops.ts", "src/shared/api.ts"]
+  "include": ["frontEnd", "shared/verifier.ts", "shared/ops.ts", "shared/api.ts"]
 }

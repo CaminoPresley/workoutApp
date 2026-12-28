@@ -31,10 +31,10 @@ Open http://localhost:8787. This uses a local database and a fake login that onl
 
 | Path | What it is |
 |---|---|
-| `src/shared/verifier.ts` | Every rule for a routine. The browser, the server and the docs download all use this one file |
-| `src/shared/ops.ts` | The small edits that the browser and the server both apply |
-| `src/worker/` | The server: a Cloudflare Worker with a D1 database |
-| `src/web/` | The site: plain TypeScript, compiled to `dist/js` |
+| `shared/verifier.ts` | Every rule for a routine. The browser, the server and the docs download all use this one file |
+| `shared/ops.ts` | The small edits that the browser and the server both apply |
+| `backEnd/` | The server: a Cloudflare Worker with a D1 database |
+| `frontEnd/` | The site: plain TypeScript, compiled to `dist/js` |
 | `docs/ROUTINE_FORMAT.md` | The format guide for the AI |
 
 If you change the file format, change `verifier.ts` and `ROUTINE_FORMAT.md` together, and raise `FORMAT_VERSION` if old files stop working.

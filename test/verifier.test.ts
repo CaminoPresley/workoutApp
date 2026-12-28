@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkEntry, checkName, checkNote, checkPeople, checkRoutine, describeProblem, LIMITS, newId, parseAmount, parseLoad, readMarkdown, writeMarkdown, type People, type Routine } from "../src/shared/verifier.ts";
+import { checkEntry, checkName, checkNote, checkPeople, checkRoutine, describeProblem, LIMITS, newId, parseAmount, parseLoad, readMarkdown, writeMarkdown, type People, type Routine } from "../shared/verifier.ts";
 
 const PEOPLE: People = ["Person 1", "Person 2"];
 const docs = readFileSync(new URL("../docs/ROUTINE_FORMAT.md", import.meta.url), "utf8");

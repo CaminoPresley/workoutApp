@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyOps, ChangedError, checkOp, cloneNode, GoneError, type Op } from "../src/shared/ops.ts";
-import { newId, type Entry, type Routine, type Week } from "../src/shared/verifier.ts";
+import { applyOps, ChangedError, checkOp, cloneNode, GoneError, type Op } from "../shared/ops.ts";
+import { newId, type Entry, type Routine, type Week } from "../shared/verifier.ts";
 
 const entry = (value: number): Entry => ({ amount: { unit: "reps", value, to: null }, load: { unit: "none", value: 0 }, note: "" });
 const week = (): Week => ({

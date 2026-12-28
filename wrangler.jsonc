@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "workout-app",
-  "main": "src/worker/index.ts",
+  "main": "backEnd/index.ts",
   "compatibility_date": "2026-12-01",
   // Only the custom domain behind Cloudflare Access may reach the app.
   "workers_dev": false,
@@ -10,7 +10,7 @@
   "assets": { "directory": "dist", "binding": "ASSETS", "run_worker_first": true },
   "d1_databases": [
     // Replace the id with the real one before the first deploy.
-    { "binding": "DB", "database_name": "workout-app", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "workout-app", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "backEnd/migrations" }
   ],
   // ACCESS_TEAM_DOMAIN, ACCESS_AUD and ALLOWED_EMAILS are set with `wrangler secret put`.
   // The app refuses every request until all three exist.

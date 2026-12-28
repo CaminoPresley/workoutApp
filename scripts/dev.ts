@@ -20,6 +20,6 @@ function step(...args: string[]): void {
 if (values.fresh) rmSync(state, { recursive: true, force: true });
 step(join(root, "scripts", "build.ts"));
 step(wrangler, "d1", "migrations", "apply", "DB", "--local", "--persist-to", state);
-const server = spawn(process.execPath, [wrangler, "dev", "src/worker/dev.ts", "--ip", "127.0.0.1", "--port", values.port, "--persist-to", state], { cwd: root, stdio: "inherit", env });
+const server = spawn(process.execPath, [wrangler, "dev", "backEnd/dev.ts", "--ip", "127.0.0.1", "--port", values.port, "--persist-to", state], { cwd: root, stdio: "inherit", env });
 server.on("exit", (code) => process.exit(code ?? 0));
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => server.kill(signal));

@@ -1,10 +1,10 @@
 // The queue of edits in the browser, against a pretend server with replies held back on purpose.
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
-import { applyOps, type Batch, type Op } from "../src/shared/ops.ts";
-import { newId, type Day, type Entry, type Routine, type Week } from "../src/shared/verifier.ts";
-import * as outbox from "../src/web/outbox.ts";
-import { RoutineStore } from "../src/web/store.ts";
+import { applyOps, type Batch, type Op } from "../shared/ops.ts";
+import { newId, type Day, type Entry, type Routine, type Week } from "../shared/verifier.ts";
+import * as outbox from "../frontEnd/outbox.ts";
+import { RoutineStore } from "../frontEnd/store.ts";
 
 type Reply = { url: string; method: string; id: string; ops: Op[]; answer: (status: number, body?: unknown) => void; drop: () => void };
 let calls: Reply[] = [];
@@ -292,7 +292,7 @@ test("a waiting edit that already arrived isn't shown over what came after it", 
 
 test("tabs importing the same text share its id, and a finished import only forgets its own", async () => {
   // Loading the file again under another address gives a second tab with its own memory.
-  const address = "../src/web/outbox.ts?other-tab";
+  const address = "../frontEnd/outbox.ts?other-tab";
   const other = (await import(address)) as typeof outbox;
   const id = await outbox.importId("text");
   assert.equal(await outbox.importId("text"), id);

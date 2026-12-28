@@ -3,10 +3,10 @@
 // edit must either reach the server exactly once or be reported to the person who made it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Saved } from "../src/shared/api.ts";
-import { applyOps, cloneNode, GoneError, type Batch, type Op } from "../src/shared/ops.ts";
-import { newId, type Entry, type Exercise, type Routine } from "../src/shared/verifier.ts";
-import { RoutineStore } from "../src/web/store.ts";
+import type { Saved } from "../shared/api.ts";
+import { applyOps, cloneNode, GoneError, type Batch, type Op } from "../shared/ops.ts";
+import { newId, type Entry, type Exercise, type Routine } from "../shared/verifier.ts";
+import { RoutineStore } from "../frontEnd/store.ts";
 
 const ROUNDS = 150;
 const EDITS = 25;
