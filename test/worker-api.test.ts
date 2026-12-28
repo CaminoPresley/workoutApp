@@ -316,13 +316,14 @@ describe("limits", () => {
     const note = "\u20ac".repeat(LIMITS.note);
     const big = () => exercise(Array.from({ length: LIMITS.sets }, () => set(note)), "Big", note);
     let version = 2;
-    let status = 200;
-    while (status === 200 && version < 40) {
+    let refused: Response | null = null;
+    while (!refused && version < 40) {
       const response = await ops(id, [{ type: "insert", parentId: day, index: 0, kind: "exercise", node: big() }]);
-      status = response.status;
-      if (status === 200) version++;
+      if (response.status === 200) version++;
+      else refused = response;
     }
-    assert.equal(status, 413);
+    assert.equal(refused?.status, 400);
+    assert.match(await refused.text(), /too large to save/);
     assert.ok(version > 5);
     assert.equal((await load(id)).version, version);
   });

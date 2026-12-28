@@ -161,6 +161,15 @@ test("the cap on sets in total holds", () => {
   assert.ok(!result.ok && /more than 4000 sets/.test(result.problems[0]?.message ?? ""));
 });
 
+test("a routine too large for the database is refused", () => {
+  const exercise = (): unknown => ({ id: newId(), name: "E", note: "\u00e9".repeat(LIMITS.note), sets: [] });
+  const day = (): unknown => ({ id: newId(), name: "D", note: "", exercises: Array.from({ length: 40 }, exercise) });
+  const routine = (days: number): unknown => ({ id: newId(), name: "R", note: "", weeks: [0, 1].map(() => ({ id: newId(), note: "", days: Array.from({ length: days }, day) })) });
+  assert.ok(checkRoutine(routine(9), "draft").ok);
+  const result = checkRoutine(routine(10), "draft");
+  assert.ok(!result.ok && /too large to save/.test(result.problems[0]?.message ?? ""));
+});
+
 test("long hostile lines are read quickly", () => {
   const started = performance.now();
   for (const text of ["| ".repeat(200_000), "#".repeat(400_000), `> ${" ".repeat(400_000)}x`, `| 1 | Person 1 | ${"1".repeat(400_000)} | none |`, `<!-- workout-format:${" ".repeat(400_000)}`]) readMarkdown(`${EXAMPLE}\n${text}`, PEOPLE);

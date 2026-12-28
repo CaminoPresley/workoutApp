@@ -393,7 +393,13 @@ function finish<T>(value: T | null, report: Report): Result<T> {
 /** Checks a whole routine and returns a rebuilt copy holding only known fields. */
 export function checkRoutine(input: unknown, mode: Mode): Result<Routine> {
   const checker = new Checker(mode);
-  return finish(checker.routine(input), checker.report);
+  const result = finish(checker.routine(input), checker.report);
+  // Checked here so the browser can say so before the server refuses it.
+  if (result.ok && new TextEncoder().encode(JSON.stringify(result.value)).length > LIMITS.docBytes) {
+    checker.report.add("Routine", "This routine is too large to save. Shorten the notes or split it into two routines.");
+    return { ok: false, problems: checker.report.problems };
+  }
+  return result;
 }
 
 export function checkEntry(input: unknown): Result<Entry> {

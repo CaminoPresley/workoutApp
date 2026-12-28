@@ -15,6 +15,8 @@ export class RoutineStore {
   private saved: Saved;
   private queue: Op[][] = [];
   private sending = false;
+  /** The edit the server is working on right now. */
+  private inFlight: Op[] | null = null;
   private retryTimer = 0;
   private retryMs = 2_000;
   private pollTimer = 0;
@@ -74,29 +76,33 @@ export class RoutineStore {
     this.sending = true;
     try {
       while (this.queue[0]) {
+        const batch = (this.inFlight = this.queue[0]);
         try {
-          this.accept(await client.edit(this.saved.routine.id, this.queue[0]), true);
+          const saved = await client.edit(this.saved.routine.id, batch);
+          this.finish(batch);
+          this.accept(saved);
           this.retryMs = 2_000;
         } catch (error) {
-          if (!(await this.recover(error))) return;
+          if (!(await this.recover(error, batch))) return;
         }
       }
     } finally {
+      this.inFlight = null;
       this.sending = false;
     }
   }
 
   /** Returns true when sending can go on with the next edit. */
-  private async recover(error: unknown): Promise<boolean> {
+  private async recover(error: unknown, batch: Op[]): Promise<boolean> {
     const status = error instanceof ApiError ? error.status : 0;
     if (status === 401 || status === 403) return this.pause("signed-out");
     if (status === 404) return this.gone();
     if (status === 0 || status === 429 || status >= 500) return this.pause("offline");
     // The server refused this edit, so trying it again can't help.
-    this.queue.shift();
+    this.finish(batch);
     this.onProblem?.(`An edit wasn't saved. ${errorText(error)}`);
     try {
-      this.accept(await client.routine(this.saved.routine.id), false);
+      this.accept(await client.routine(this.saved.routine.id));
       return true;
     } catch (again) {
       if (again instanceof ApiError && again.status === 404) return this.gone();
@@ -122,8 +128,13 @@ export class RoutineStore {
     return false;
   }
 
-  private accept(saved: Saved, sentFirst: boolean): void {
-    if (sentFirst) this.queue.shift();
+  /** Removes exactly this edit. The queue may have changed while the server was working. */
+  private finish(batch: Op[]): void {
+    this.inFlight = null;
+    this.queue = this.queue.filter((item) => item !== batch);
+  }
+
+  private accept(saved: Saved): void {
     if (saved.version >= this.saved.version) this.saved = saved;
     this.rebuild();
   }
@@ -131,15 +142,21 @@ export class RoutineStore {
   /** The page shows the saved routine with the waiting edits on top. */
   private rebuild(): void {
     let view = this.saved.routine;
+    const before = this.queue.length;
     this.queue = this.queue.filter((ops) => {
       try {
         const result = applyOps(view, ops);
-        if (result.ok) view = result.value;
-        return result.ok;
-      } catch {
-        return false;
+        if (result.ok) {
+          view = result.value;
+          return true;
+        }
+      } catch (error) {
+        if (!(error instanceof GoneError)) throw error;
       }
+      // The server decides about an edit it already has.
+      return ops === this.inFlight;
     });
+    if (this.queue.length < before) this.onProblem?.("An edit wasn't saved because that part was changed or deleted.");
     this.view = view;
     this.status = this.queue.length ? "saving" : "saved";
     this.onChange?.();
@@ -149,7 +166,7 @@ export class RoutineStore {
     if (document.hidden || this.sending || this.queue.length || this.status === "deleted") return;
     try {
       const saved = await client.changes(this.saved.routine.id, this.saved.version);
-      if (saved) this.accept(saved, false);
+      if (saved) this.accept(saved);
       else if (this.status !== "saved") {
         this.status = "saved";
         this.onChange?.();

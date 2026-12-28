@@ -2,7 +2,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { RoutineSummary, Saved, State } from "../shared/api.ts";
 import { applyOps, GoneError, type Op } from "../shared/ops.ts";
-import { checkName, checkPeople, checkRoutine, isId, LIMITS, type Result, type Routine } from "../shared/verifier.ts";
+import { checkName, checkPeople, checkRoutine, isId, type Result, type Routine } from "../shared/verifier.ts";
 import { HttpError } from "./http.ts";
 
 export const MAX_ROUTINES = 100;
@@ -14,12 +14,6 @@ const notFound = (): HttpError => new HttpError(404, "This routine doesn't exist
 export function valid<T>(result: Result<T>): T {
   if (!result.ok) throw new HttpError(400, "Some of this isn't valid.", result.problems);
   return result.value;
-}
-
-function toDoc(routine: Routine): string {
-  const doc = JSON.stringify(routine);
-  if (new TextEncoder().encode(doc).length > LIMITS.docBytes) throw new HttpError(413, "This routine is too large to save.");
-  return doc;
 }
 
 /** Saved data is checked again on the way out, so a damaged row can't reach the browser. */
@@ -67,7 +61,7 @@ export async function addRoutine(db: D1Database, routine: Routine): Promise<Save
   // Counting inside the insert means two requests at once can't both take the last place.
   const { meta } = await db
     .prepare("INSERT INTO routines (id, doc, version, updated_at) SELECT ?, ?, 1, ? WHERE (SELECT count(*) FROM routines) < ?")
-    .bind(routine.id, toDoc(routine), Date.now(), MAX_ROUTINES)
+    .bind(routine.id, JSON.stringify(routine), Date.now(), MAX_ROUTINES)
     .run();
   if (meta.changes !== 1) throw new HttpError(400, `There are already ${MAX_ROUTINES} routines. Delete one first.`);
   return { version: 1, routine };
@@ -91,7 +85,7 @@ export async function editRoutine(db: D1Database, id: string, ops: readonly Op[]
     const routine = valid(applyOrConflict(saved.routine, ops));
     const { meta } = await db
       .prepare("UPDATE routines SET doc = ?, version = version + 1, updated_at = ? WHERE id = ? AND version = ?")
-      .bind(toDoc(routine), Date.now(), id, saved.version)
+      .bind(JSON.stringify(routine), Date.now(), id, saved.version)
       .run();
     if (meta.changes === 1) return { version: saved.version + 1, routine };
   }

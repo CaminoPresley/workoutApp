@@ -8,7 +8,7 @@ This routine is for two people: **Person 1** and **Person 2**.
 
 1. Ask the user for anything you need and don't know, such as goals, days per week, equipment and current weights. Don't invent a person's working weights without saying so.
 2. Write the routine to a file such as `routine.md`, using the format below.
-3. Check it with `node verifier.ts routine.md`. It needs Node 22.18 or newer and nothing else.
+3. Check it with `node verifier.ts routine.md`. It needs Node 22.18 or newer and nothing else. If Node complains about modules, rename the file to `verifier.mts` and run that.
 4. Fix every problem it lists, then run it again until it prints `OK`.
 5. Give the user the finished file. They upload it to the app.
 
