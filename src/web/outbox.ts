@@ -69,3 +69,38 @@ export function routinesWithEdits(): string[] {
 export function forgetQueue(routineId: string): void {
   for (const key of keysOf(routineId)) localStorage.removeItem(key);
 }
+
+const IMPORT = "import";
+let lastImport: { print: string; id: string } | null = null;
+
+async function fingerprint(text: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The id to import this text under. The same text gets the same id until an import succeeds. */
+export async function importId(markdown: string): Promise<string> {
+  const print = await fingerprint(markdown);
+  try {
+    const [storedPrint, id] = (localStorage.getItem(IMPORT) ?? "").split(":");
+    if (storedPrint === print && isId(id)) return id;
+  } catch {
+    // Storage is blocked. The copy in memory still helps until the page is reloaded.
+  }
+  if (lastImport?.print !== print) lastImport = { print, id: newId() };
+  try {
+    localStorage.setItem(IMPORT, `${print}:${lastImport.id}`);
+  } catch {
+    // As above.
+  }
+  return lastImport.id;
+}
+
+export function importDone(): void {
+  lastImport = null;
+  try {
+    localStorage.removeItem(IMPORT);
+  } catch {
+    // Nothing was stored.
+  }
+}

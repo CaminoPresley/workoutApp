@@ -374,10 +374,11 @@ test("importing the same text again after a lost reply makes one routine", async
   const name = `Lost reply ${info.project.name}`;
   await start(page);
   await page.getByRole("link", { name: "Upload a .md file" }).click();
-  await page.getByText("Paste the text instead").click();
-  await page.getByLabel("Routine text").fill(example.replace("Push Pull Legs", name));
   await page.route("**/api/import*", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
   for (let i = 0; i < 2; i++) {
+    if (i === 1) await page.reload();
+    await page.getByText("Paste the text instead").click();
+    await page.getByLabel("Routine text").fill(example.replace("Push Pull Legs", name));
     await page.getByRole("button", { name: "Check it" }).click();
     await page.getByRole("button", { name: "Create routine" }).click();
     if (i === 0) await expect(page.getByText("Can't reach the site")).toBeVisible();
@@ -395,4 +396,74 @@ test("deleting the last of many days shows the day that is open now", async ({ p
   await page.getByRole("button", { name: "Options for Extra day 8" }).click();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByRole("button", { name: "Push", exact: true })).toBeInViewport({ ratio: 1 });
+});
+
+/** A routine with one exercise, open on two phones. Every set is 8 reps with the given load. */
+async function twoPhones(page: Page, name: string, sets: number, load: string): Promise<Page> {
+  const rows = Array.from({ length: sets }, (_, i) => PEOPLE.map((who) => `| ${i + 1} | ${who} | 8 reps | ${load} |\n`).join("")).join("");
+  await importRoutine(page, name, `<!-- workout-format: 1 -->\n# Routine: Push Pull Legs\n### Day: A\n#### Exercise: Row\n| Set | Person | Amount | Load |\n|---|---|---|---|\n${rows}`);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  return other;
+}
+const field = (on: Page, name: string) => on.getByRole("textbox", { name, exact: true });
+const save = (on: Page) => on.getByRole("button", { name: "Save", exact: true }).click();
+const shows = (on: Page, set: number, ...texts: string[]) =>
+  Promise.all(texts.map((text) => expect(cell(on, "Row", set, "Alex")).toContainText(text, { timeout: 12_000 })));
+
+test("replacing one conflicting number keeps the other person's other changes", async ({ page }, info) => {
+  const other = await twoPhones(page, `Unseen ${info.project.name}`, 2, "135 lb");
+  await cell(page, "Row", 1, "Alex").click();
+  await field(page, "Amount").fill("11");
+  await page.getByRole("radio", { name: "All sets" }).check();
+  await cell(other, "Row", 1, "Alex").click();
+  await field(other, "Amount").fill("12");
+  await save(other);
+  await cell(other, "Row", 2, "Alex").click();
+  await field(other, "Load").fill("155");
+  await save(other);
+  await shows(page, 2, "155 lb");
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now 12 reps, 135 lb.");
+  await save(page);
+  await shows(page, 1, "11 reps", "135 lb");
+  await shows(page, 2, "11 reps", "155 lb");
+  await saved(page);
+});
+
+test("a skip by the other person doesn't replace typed numbers", async ({ page }, info) => {
+  const other = await twoPhones(page, `Skip ${info.project.name}`, 2, "none");
+  await cell(page, "Row", 1, "Alex").click();
+  await page.getByRole("radio", { name: "Pounds" }).check();
+  await field(page, "Load").fill("25");
+  await page.getByRole("radio", { name: "All sets" }).check();
+  await cell(other, "Row", 1, "Alex").click();
+  await other.getByRole("radio", { name: "Skip" }).check();
+  await save(other);
+  await shows(page, 1, "Skip");
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now skip");
+  await expect(field(page, "Load")).toHaveValue("25");
+  await save(page);
+  for (const set of [1, 2]) await shows(page, set, "8 reps", "25 lb");
+  await saved(page);
+});
+
+test("deleting the open set doesn't block the change to the others", async ({ page }, info) => {
+  const other = await twoPhones(page, `Gone ${info.project.name}`, 3, "none");
+  await cell(page, "Row", 1, "Alex").click();
+  await field(page, "Amount").fill("11");
+  await page.getByRole("radio", { name: "All sets" }).check();
+  await cell(other, "Row", 2, "Alex").click();
+  await field(other, "Amount").fill("12");
+  await save(other);
+  await other.getByRole("button", { name: "Options for set 1" }).click();
+  await other.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(cell(page, "Row", 3, "Alex")).toHaveCount(0, { timeout: 12_000 });
+  await save(page);
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now 12 reps");
+  await save(page);
+  for (const set of [1, 2]) await shows(page, set, "11 reps");
+  await expect(page.getByText("The set you opened was deleted.")).toBeVisible();
+  await saved(page);
 });

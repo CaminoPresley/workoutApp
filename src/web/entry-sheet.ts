@@ -36,35 +36,31 @@ function numberInput(id: string, label: string, value: string): HTMLInputElement
 
 type Person = 0 | 1;
 type Scope = "one" | "later" | "all";
-type Reopen = { draft: Entry; scope: Scope; both: boolean; all: string[]; message: string };
 
 const describe = (entry: Entry): string => `${formatAmount(entry.amount)}, ${formatLoad(entry.load)}${entry.note ? `, "${entry.note}"` : ""}`;
 const equal = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-export function editEntry(store: RoutineStore, exerciseId: string, setId: string, person: Person, people: People, reopen?: Reopen): void {
+export function editEntry(store: RoutineStore, exerciseId: string, setId: string, person: Person, people: People): void {
   const exercise = find(store.view, exerciseId)?.node as Exercise | undefined;
   const setIndex = exercise?.sets.findIndex((item) => item.id === setId) ?? -1;
   const set = exercise?.sets[setIndex];
   if (!exercise || !set) return;
-  // What the numbers were when this opened. Saving only changes what is different from this.
-  const was = set.entries[person];
-  const draft = reopen?.draft ?? was;
-  // The same for every other set that "later" or "all" could change, in the order shown now.
-  const opened = new Map(exercise.sets.map((item) => [item.id, item.entries]));
-  const all = reopen?.all ?? [...opened.keys()];
-  let amountUnit: AmountUnit = draft.amount.unit;
-  let loadUnit: LoadUnit = draft.load.unit;
-  let scope: Scope = reopen?.scope ?? "one";
+  // What every set was when this opened. Saving only changes what is different from this. After a
+  // conflict, just the parts that were shown to this person move on to the newer value.
+  const base = new Map(exercise.sets.map((item) => [item.id, structuredClone(item.entries)]));
+  const all = [...base.keys()];
+  const first = set.entries[person];
+  let amountUnit: AmountUnit = first.amount.unit;
+  let loadUnit: LoadUnit = first.load.unit;
+  let scope: Scope = "one";
 
-  const sheet = openSheet(`${exercise.name}, set ${setIndex + 1}`, (sheet) => {
-    const amount = numberInput("amount", "Amount", amountUnit === "skip" ? "" : String(draft.amount.value));
-    const to = numberInput("amount-to", "Top of the range (optional)", draft.amount.to === null ? "" : String(draft.amount.to));
-    const load = numberInput("load", "Load", loadUnit === "none" ? "" : String(draft.load.value));
+  openSheet(`${exercise.name}, set ${setIndex + 1}`, (sheet) => {
+    const amount = numberInput("amount", "Amount", "");
+    const to = numberInput("amount-to", "Top of the range (optional)", "");
+    const load = numberInput("load", "Load", "");
     to.placeholder = "–";
     const note = h("input", { id: "entry-note", type: "text", maxlength: LIMITS.note, autocomplete: "off" });
-    note.value = draft.note;
     const both = h("input", { id: "both", type: "checkbox" });
-    both.checked = reopen?.both ?? false;
 
     const amountRow = h("div", { class: "number-row" },
       stepper(amount, () => AMOUNT_STEP[amountUnit], "amount"),
@@ -76,8 +72,21 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
       loadBlock.hidden = amountUnit === "skip";
       loadRow.hidden = loadUnit === "none";
     };
-    loadBlock.append(choices("load-unit", "Load", LOADS, loadUnit, (unit) => { loadUnit = unit; refresh(); if (unit !== "none") load.focus(); }), loadRow);
-    refresh();
+    const amountChoices = choices("amount-unit", "Amount", AMOUNTS, amountUnit, (unit) => { amountUnit = unit; refresh(); });
+    const loadChoices = choices("load-unit", "Load", LOADS, loadUnit, (unit) => { loadUnit = unit; refresh(); if (unit !== "none") load.focus(); });
+    loadBlock.append(loadChoices, loadRow);
+    const fill = (entry: Entry): void => {
+      amountUnit = entry.amount.unit;
+      loadUnit = entry.load.unit;
+      amount.value = amountUnit === "skip" ? "" : String(entry.amount.value);
+      to.value = entry.amount.to === null ? "" : String(entry.amount.to);
+      load.value = loadUnit === "none" ? "" : String(entry.load.value);
+      note.value = entry.note;
+      for (const input of amountChoices.querySelectorAll("input")) input.checked = input.value === amountUnit;
+      for (const input of loadChoices.querySelectorAll("input")) input.checked = input.value === loadUnit;
+      refresh();
+    };
+    fill(first);
 
     const read = (): Entry => {
       const skipped = amountUnit === "skip";
@@ -95,37 +104,41 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
       const entry = checked.value;
 
       const sets = (find(store.view, exerciseId)?.node as Exercise | undefined)?.sets ?? [];
-      const wanted = scope === "all" ? all : scope === "later" ? all.slice(all.indexOf(setId)) : [setId];
-      const targets = sets.filter((item) => wanted.includes(item.id));
+      const chosen = scope === "all" ? all : scope === "later" ? all.slice(all.indexOf(setId)) : [setId];
+      const targets = sets.filter((item) => chosen.includes(item.id));
+      const onlyThis = scope === "one" && !both.checked;
       if (targets.length === 0) return sheet.fail("This set was deleted.");
       const ops: Op[] = [];
-      const changed: string[] = [];
+      const news: string[] = [];
+      let draft = entry;
       for (const item of targets) {
         for (const who of both.checked ? ([0, 1] as const) : [person]) {
-          const before = opened.get(item.id)?.[who] ?? item.entries[who];
+          const was = base.get(item.id)?.[who];
+          if (!was) continue;
+          const now = item.entries[who];
           const main = item.id === setId && who === person;
           // Only the numbers are copied to other sets. They keep their own notes.
-          const op: Op = { type: "entry", id: item.id, person: who, was: before, entry: main ? entry : { ...entry, note: before.note } };
-          const now = item.entries[who];
-          const clash = (["amount", "load", "note"] as const).some((key) => !equal(op.entry[key], before[key]) && !equal(now[key], before[key]) && !equal(now[key], op.entry[key]));
-          // What a merge would give. Someone skipping while the other sets a load makes no sense.
-          const amountAfter = equal(op.entry.amount, before.amount) ? now.amount : op.entry.amount;
-          const loadAfter = equal(op.entry.load, before.load) ? now.load : op.entry.load;
-          if (clash || (amountAfter.unit === "skip" && loadAfter.unit !== "none")) changed.push(`Set ${sets.indexOf(item) + 1} for ${people[who]} is now ${describe(now)}.`);
-          ops.push(op);
+          const wanted: Entry = main ? entry : { ...entry, note: was.note };
+          const after = <K extends keyof Entry>(key: K): Entry[K] => (equal(wanted[key], was[key]) ? now[key] : wanted[key]);
+          const clashes = (["amount", "load", "note"] as const).filter((key) => !equal(wanted[key], was[key]) && !equal(now[key], was[key]) && !equal(now[key], wanted[key]));
+          // Someone skipping the set while the other gives it a load can't be merged. It's one or the other.
+          const mismatch = after("amount").unit === "skip" && after("load").unit !== "none";
+          if (clashes.length > 0 || mismatch) {
+            news.push(`Set ${sets.indexOf(item) + 1} for ${people[who]} is now ${describe(now)}.`);
+            // Fields this person didn't touch show the newer value, unless it can't go with theirs.
+            // With more sets chosen they stay as they are, or the newer value would be copied to those.
+            if (onlyThis) draft = { amount: mismatch ? entry.amount : after("amount"), load: mismatch ? entry.load : after("load"), note: after("note") };
+            const seen = structuredClone(now);
+            for (const key of clashes) Object.assign(was, { [key]: seen[key] });
+            if (mismatch) Object.assign(was, { amount: seen.amount, load: seen.load });
+          }
+          ops.push({ type: "entry", id: item.id, person: who, was: structuredClone(was), entry: wanted });
         }
       }
-      if (changed.length > 0) {
-        // Show the other person's changes and let this person decide.
-        const now = sets.find((item) => item.id === setId)?.entries[person];
-        if (!now) return sheet.fail("This set was deleted, and others changed. Close this and open another set.");
-        const pick = <K extends keyof Entry>(key: K): Entry[K] => (equal(entry[key], was[key]) ? now[key] : entry[key]);
-        sheet.close();
-        return editEntry(store, exerciseId, setId, person, people, {
-          draft: { amount: pick("amount"), load: pick("load"), note: pick("note") },
-          scope, both: both.checked, all,
-          message: `Changed by someone else while you had this open: ${changed.join(" ")} Save again to use your numbers instead.`,
-        });
+      if (ops.length === 0) return sheet.fail("This set was deleted.");
+      if (news.length > 0) {
+        fill(draft);
+        return sheet.fail(`Changed by someone else while you had this open: ${news.join(" ")} Save again to use your numbers instead.`);
       }
       const problem = store.edit(...ops);
       if (problem) return sheet.fail(problem);
@@ -136,12 +149,11 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
     return [
       h("p", { class: `who who-${person}` }, people[person]),
       form(save, "Save",
-        h("div", { class: "block" }, choices("amount-unit", "Amount", AMOUNTS, amountUnit, (unit) => { amountUnit = unit; refresh(); }), amountRow),
+        h("div", { class: "block" }, amountChoices, amountRow),
         loadBlock,
         h("label", { for: "entry-note" }, `Note for ${people[person]} on this set`), note,
-        exercise.sets.length > 1 ? choices("scope", "Use these numbers for", [["one", "This set"], ["later", "This and later"], ["all", "All sets"]] as const, scope, (value) => (scope = value)) : null,
+        all.length > 1 ? choices("scope", "Use these numbers for", [["one", "This set"], ["later", "This and later"], ["all", "All sets"]] as const, scope, (value) => (scope = value)) : null,
         h("label", { class: "check", for: "both" }, both, `Also set ${people[person === 0 ? 1 : 0]} to these numbers`)),
     ];
   });
-  if (reopen) sheet.fail(reopen.message);
 }

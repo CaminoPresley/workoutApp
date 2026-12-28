@@ -241,3 +241,32 @@ test("an edit that may already be saved is retried under its own id, even when i
   assert.equal(again.view.note, "theirs");
   assert.deepEqual(problems, []);
 });
+
+test("a waiting change that only partly fits still shows, so the next edit starts from the right number", async () => {
+  const sets = [1, 2].map((n) => ({ id: newId(), note: "", entries: [entry(8), entry(n)] as [Entry, Entry] }));
+  const [first, second] = sets;
+  assert.ok(first && second);
+  const change = (id: string, was: number, to: number): Op => ({ type: "entry", id, person: 0, was: entry(was), entry: entry(to) });
+  routine = after(routine, [{ type: "insert", parentId: day, before: null, kind: "exercise", node: { id: newId(), name: "E", note: "", sets } }]);
+  storage[`queue:${routine.id}:a`] = JSON.stringify([{ id: newId(), ops: [change(first.id, 8, 11), change(second.id, 8, 11)] }]);
+  let server = after(routine, [change(second.id, 8, 12)]);
+  let version = 3;
+  const again = new RoutineStore({ version, routine: server }, (message) => problems.push(message));
+  const reps = () => again.view.weeks[0]?.days[0]?.exercises[0]?.sets.map((set) => set.entries[0].amount.value);
+  const batch = await next();
+  assert.deepEqual(reps(), [11, 12]);
+  assert.equal(again.edit(change(first.id, 11, 14)), null);
+  // From here on, a server that does what the real one does.
+  for (let call: Reply | undefined = batch; call; await settle(), call = calls.shift()) {
+    if (call.method === "GET") { call.answer(200, { version, routine: server }); continue; }
+    try {
+      server = after(server, call.ops);
+      call.answer(200, { version: ++version, routine: server });
+    } catch {
+      call.answer(409, { error: "", problems: [] });
+    }
+  }
+  assert.deepEqual(reps(), [14, 12]);
+  assert.equal(again.status, "saved");
+  assert.equal(problems.length, 1);
+});

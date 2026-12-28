@@ -116,7 +116,7 @@ test("the shortest file that can be uploaded can also be downloaded and uploaded
   assert.ok(file(count).length > LIMITS.fileBytes * 0.95 && file(count).length < LIMITS.fileBytes, String(file(count).length));
   const routine = good(file(count), ["A", "B"]);
   const out = writeMarkdown(routine, ["A", "B"]);
-  assert.ok(out.length <= file(count).length + 1);
+  assert.ok(out.length < file(count).length, "never longer than what was uploaded");
   assert.deepEqual(withoutIds(good(out, ["A", "B"])), withoutIds(routine));
 });
 

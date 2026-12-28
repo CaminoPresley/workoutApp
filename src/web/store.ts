@@ -167,19 +167,22 @@ export class RoutineStore {
   }
 
   /**
-   * The page shows the saved routine with the waiting edits on top. One that no longer fits is
-   * left out here but stays in the queue. Only the server can say whether it was already saved.
+   * The page shows the saved routine with the waiting edits on top. Any part that no longer fits
+   * is left out here but stays in the queue. Only the server can say whether it was already saved.
    */
   private rebuild(): void {
     let view = this.saved.routine;
-    for (const { ops } of this.queue) {
+    const show = (ops: Op[]): boolean => {
       try {
         const result = applyOps(view, ops);
         if (result.ok) view = result.value;
+        return result.ok;
       } catch (error) {
         if (!(error instanceof GoneError)) throw error;
+        return false;
       }
-    }
+    };
+    for (const { ops } of this.queue) if (!show(ops) && ops.length > 1) for (const op of ops) show([op]);
     this.view = view;
     this.status = this.queue.length ? "saving" : "saved";
     this.onChange?.();

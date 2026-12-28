@@ -4,6 +4,7 @@ import { checkPeople, describeProblem, LIMITS, mixesUpNames, newId, readMarkdown
 import { client, errorText } from "./client.ts";
 import { docsZip, FOLDER, loadDocs } from "./docs-files.ts";
 import { button, copyText, download, draw, h, icon, plural, toast } from "./dom.ts";
+import { importDone, importId } from "./outbox.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { askText, form, openSheet, problemText } from "./sheet.ts";
 
@@ -119,9 +120,6 @@ export async function docsPage(main: HTMLElement, people: People, isCurrent: () 
 
 // ---------------------------------------------------------------- upload
 
-/** The file last sent for import. Sending the same one again after a lost reply reuses its id. */
-let sent: { markdown: string; id: string } | null = null;
-
 export function importPage(main: HTMLElement, people: People): void {
   const result = h("div", { "aria-live": "polite" });
   const text = h("textarea", { id: "paste", rows: 6, spellcheck: "false", autocomplete: "off", on: { input: () => result.replaceChildren() } });
@@ -138,10 +136,9 @@ export function importPage(main: HTMLElement, people: People): void {
   const showPreview = (routine: Routine, markdown: string): void => {
     const create = button("Create routine", async () => {
       create.disabled = true;
-      if (sent?.markdown !== markdown) sent = { markdown, id: routine.id };
       try {
-        const saved = await client.import(sent.id, markdown);
-        sent = null;
+        const saved = await client.import(await importId(markdown), markdown);
+        importDone();
         location.hash = `#/r/${saved.routine.id}`;
       } catch (error) {
         create.disabled = false;

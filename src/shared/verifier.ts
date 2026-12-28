@@ -764,7 +764,7 @@ function write(routine: Routine, people: People, short: boolean): string {
       }
     }
   }
-  return `${out.join("\n")}\n`;
+  return out.join("\n") + (short ? "" : "\n");
 }
 
 export function describeProblem(problem: Problem): string {
