@@ -51,19 +51,24 @@ Cloudflare Access sits in front, but the app doesn't rely on it.
 
 ## Deploy
 
-Nothing here deploys by itself.
+Pushing to GitHub doesn't deploy. To put a new version online, run `npm run build`, then `npx wrangler deploy`. If there is a new file in `backEnd/migrations`, run `npx wrangler d1 migrations apply DB --remote` first.
+
+To set up your own copy:
 
 1. Run `npx wrangler d1 create workout-app` and put the id it prints into `wrangler.jsonc`.
 2. Run `npx wrangler d1 migrations apply DB --remote`.
-3. In Cloudflare Zero Trust, create a self-hosted Access application for the domain you'll use, and allow only the two emails.
-4. Set the three settings with `npx wrangler secret put NAME`:
+3. Run `npm run build`, then `npx wrangler deploy`. The app refuses everyone until step 5 is done.
+4. In the Cloudflare dashboard, open the Worker's Access tab, protect the Worker, and allow only the emails that may use it.
+5. Set the three settings with `npx wrangler secret put NAME`:
 
    | Name | Value |
    |---|---|
    | `ACCESS_TEAM_DOMAIN` | Such as `my-team.cloudflareaccess.com`, without `https://` |
    | `ACCESS_AUD` | The Application Audience tag of the Access application |
-   | `ALLOWED_EMAILS` | The two emails, separated by a comma |
+   | `ALLOWED_EMAILS` | The same emails, separated by commas |
 
-5. Run `npm run build`, then `npx wrangler deploy`.
-   The free Workers plan allows 10 ms of processor time per request. That should be enough for normal routines, but it hasn't been measured on Cloudflare. If editing a very long routine keeps saying the site can't be reached, check the Worker's logs for `exceededCpu`.
-6. Add the domain to the Worker in the Cloudflare dashboard, not in `wrangler.jsonc`. A domain in that file makes the local server refuse requests.
+To let someone in or keep them out, change both the Access policy and `ALLOWED_EMAILS`.
+
+The free Workers plan allows 10 ms of processor time per request. That should be enough for normal routines, but it hasn't been measured on Cloudflare. If editing a very long routine keeps saying the site can't be reached, check the Worker's logs for `exceededCpu`.
+
+If you want your own domain, add it to the Worker in the Cloudflare dashboard, not in `wrangler.jsonc`. A domain in that file makes the local server refuse requests.
