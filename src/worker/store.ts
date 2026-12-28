@@ -2,7 +2,7 @@
 import type { D1Database } from "@cloudflare/workers-types";
 import type { RoutineSummary, Saved, State } from "../shared/api.ts";
 import { applyOpsTo, GoneError, type Batch, type Op } from "../shared/ops.ts";
-import { checkName, checkPeople, checkRoutine, isId, type Result, type Routine } from "../shared/verifier.ts";
+import { checkName, checkPeople, checkRoutine, isId, mixesUpNames, type Result, type Routine } from "../shared/verifier.ts";
 import { HttpError } from "./http.ts";
 
 export const MAX_ROUTINES = 100;
@@ -33,8 +33,8 @@ export async function readPeople(db: D1Database): Promise<[string, string] | nul
 /** `was` is what the page showed. Null means the names were never set. */
 export async function writePeople(db: D1Database, was: [string, string] | null, names: [string, string]): Promise<void> {
   const [first, second] = names;
-  if (was && first === was[1] && second === was[0]) {
-    throw new HttpError(400, "This only swaps the names. The numbers would stay where they are and belong to the wrong person.");
+  if (was && mixesUpNames(was, names)) {
+    throw new HttpError(400, "This gives someone the other person's name. The numbers would stay where they are and belong to the wrong person.");
   }
   const { meta } = was
     ? await db

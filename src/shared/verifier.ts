@@ -131,6 +131,11 @@ export function checkPeople(input: unknown): Result<[string, string]> {
   return problems.length ? { ok: false, problems } : { ok: true, value: [first, second] };
 }
 
+/** True when a new name is the other person's old one, which would hand over the wrong numbers. */
+export function mixesUpNames(was: People, names: People): boolean {
+  return sameName(names[0], was[1]) || sameName(names[1], was[0]);
+}
+
 function sameName(a: string, b: string): boolean {
   return a.normalize("NFC").toLowerCase() === b.normalize("NFC").toLowerCase();
 }
@@ -718,36 +723,42 @@ export function readMarkdown(text: string, people: People): Result<Routine> {
 // ---------------------------------------------------------------- writing a .md file
 
 export function writeMarkdown(routine: Routine, people: People): string {
-  const text = write(routine, people, " ");
-  // A very large routine only fits within the file limit without the spacing.
-  return new TextEncoder().encode(text).length > LIMITS.fileBytes ? write(routine, people, "") : text;
+  const text = write(routine, people, false);
+  // A very large file is written as short as the reader allows, so that whatever could be
+  // uploaded can also be downloaded and uploaded again.
+  return new TextEncoder().encode(text).length > LIMITS.fileBytes ? write(routine, people, true) : text;
 }
 
-function write(routine: Routine, people: People, gap: "" | " "): string {
-  const out: string[] = [VERSION_LINE, `# Routine: ${routine.name}`];
+function write(routine: Routine, people: People, short: boolean): string {
+  const gap = short ? "" : " ";
+  const blank = short ? [] : [""];
+  const out: string[] = [VERSION_LINE, `#${gap}Routine:${gap}${routine.name}`];
   const notes = (note: string, label = "Note"): void => {
-    if (note) for (const line of note.split("\n")) out.push(`> ${label}: ${line}`);
+    if (note) for (const line of note.split("\n")) out.push(`>${gap}${label}:${gap}${line}`);
   };
-  const cell = (text: string): string => text.replace(/[\\|]/g, "\\$&");
+  // A backslash only needs escaping in front of a bar, another backslash or the end of the cell.
+  const cell = (text: string): string => text.replace(/\\(?=[\\|]|$)|\|/g, "\\$&");
+  const amount = (value: Amount): string => (short ? formatAmount(value).replace("reps", "rep").replace(" ", "") : formatAmount(value));
+  const load = (value: Load): string => (short ? formatLoad(value).replace(" ", "") : formatLoad(value));
   notes(routine.note);
   for (const [weekIndex, week] of routine.weeks.entries()) {
-    out.push("", `## Week ${weekIndex + 1}`);
+    if (!short || routine.weeks.length > 1 || week.note) out.push(...blank, `##${gap}Week${gap}${weekIndex + 1}`);
     notes(week.note);
     for (const day of week.days) {
-      out.push("", `### Day: ${day.name}`);
+      out.push(...blank, `###${gap}Day:${gap}${day.name}`);
       notes(day.note);
       for (const exercise of day.exercises) {
-        out.push("", `#### Exercise: ${exercise.name}`);
+        out.push(...blank, `####${gap}Exercise:${gap}${exercise.name}`);
         notes(exercise.note);
         for (const [index, set] of exercise.sets.entries()) notes(set.note, `Set ${index + 1} note`);
         const withNotes = exercise.sets.some((set) => set.entries.some((entry) => entry.note !== ""));
         const row = (...cells: string[]): string => `|${cells.map((text) => `${gap}${text}${gap}`).join("|")}|`;
         const header = ["Set", "Person", "Amount", "Load", ...(withNotes ? ["Note"] : [])];
-        out.push("", row(...header), `|${"---|".repeat(header.length)}`);
+        out.push(...blank, row(...header), `|${(short ? "-|" : "---|").repeat(header.length)}`);
         for (const [index, set] of exercise.sets.entries()) {
           for (const person of [0, 1] as const) {
             const entry = set.entries[person];
-            out.push(row(`${index + 1}`, people[person], formatAmount(entry.amount), formatLoad(entry.load), ...(withNotes ? [cell(entry.note)] : [])));
+            out.push(row(`${index + 1}`, people[person], amount(entry.amount), load(entry.load), ...(withNotes ? [cell(entry.note)] : [])));
           }
         }
       }

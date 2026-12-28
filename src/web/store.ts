@@ -19,8 +19,6 @@ export class RoutineStore {
   /** False when the browser refused to store the queue, so closing the page would lose it. */
   private stored = true;
   private sending = false;
-  /** The edits the server is working on right now. */
-  private inFlight: Batch | null = null;
   /** Goes up with every change, so the answer to an older refresh can be recognized and ignored. */
   private generation = 0;
   private retryTimer = 0;
@@ -33,7 +31,7 @@ export class RoutineStore {
     this.saved = saved;
     this.view = saved.routine;
     this.onProblem = onProblem;
-    this.queue = takeQueue(saved.routine.id);
+    ({ queue: this.queue, stored: this.stored } = takeQueue(saved.routine.id));
     if (this.queue.length) {
       this.rebuild();
       void this.send();
@@ -102,7 +100,7 @@ export class RoutineStore {
     this.sending = true;
     try {
       while (this.queue[0]) {
-        const batch = (this.inFlight = this.queue[0]);
+        const batch = this.queue[0];
         try {
           const saved = await client.edit(this.saved.routine.id, batch);
           this.finish(batch);
@@ -113,7 +111,6 @@ export class RoutineStore {
         }
       }
     } finally {
-      this.inFlight = null;
       this.sending = false;
     }
   }
@@ -161,7 +158,6 @@ export class RoutineStore {
 
   /** Takes exactly this batch out of the queue, and puts `parts` in its place. */
   private finish(batch: Batch, parts: Batch[] = []): void {
-    this.inFlight = null;
     this.setQueue(this.queue.flatMap((item) => (item === batch ? parts : [item])));
   }
 
@@ -170,29 +166,20 @@ export class RoutineStore {
     this.rebuild();
   }
 
-  /** The page shows the saved routine with the waiting edits on top. */
+  /**
+   * The page shows the saved routine with the waiting edits on top. One that no longer fits is
+   * left out here but stays in the queue. Only the server can say whether it was already saved.
+   */
   private rebuild(): void {
     let view = this.saved.routine;
-    const fits = (batch: Batch): boolean => {
+    for (const { ops } of this.queue) {
       try {
-        const result = applyOps(view, batch.ops);
+        const result = applyOps(view, ops);
         if (result.ok) view = result.value;
-        return result.ok;
       } catch (error) {
-        if (error instanceof GoneError) return false;
-        throw error;
+        if (!(error instanceof GoneError)) throw error;
       }
-    };
-    let lost = false;
-    const queue = this.queue.flatMap((batch) => {
-      // The server decides about a batch it already has.
-      if (fits(batch) || batch === this.inFlight) return [batch];
-      const kept = split(batch).filter(fits);
-      if (kept.length < batch.ops.length) lost = true;
-      return kept;
-    });
-    if (queue.length !== this.queue.length || queue.some((batch, index) => batch !== this.queue[index])) this.setQueue(queue);
-    if (lost) this.onProblem(NOT_SAVED);
+    }
     this.view = view;
     this.status = this.queue.length ? "saving" : "saved";
     this.onChange?.();

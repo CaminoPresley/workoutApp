@@ -108,6 +108,18 @@ test("a routine that only just fits as a file can still be exported and read aga
   good(writeMarkdown(good(text), PEOPLE));
 });
 
+test("the shortest file that can be uploaded can also be downloaded and uploaded again", () => {
+  const sets = Array.from({ length: 30 }, (_, i) => i + 1);
+  const exercise = `####Exercise:E\n>Set 1 note:x\n|Set|Person|Amount|Load|Note|\n|-|-|-|-|-|\n${sets.flatMap((n) => [`|${n}|A|8rep|5lb|${"\\a".repeat(23)}|\n`, `|${n}|B|1.5min|notch7|${"\\a".repeat(22)}|\n`]).join("")}`;
+  const file = (count: number): string => `<!-- workout-format: 1 -->\n#Routine:R\n${Array.from({ length: count }, (_, i) => `${i % 40 === 0 ? "###Day:D\n" : ""}${exercise}`).join("")}`;
+  const count = Math.min(133, Math.floor(LIMITS.fileBytes / (file(2).length - file(1).length)) - 1);
+  assert.ok(file(count).length > LIMITS.fileBytes * 0.95 && file(count).length < LIMITS.fileBytes, String(file(count).length));
+  const routine = good(file(count), ["A", "B"]);
+  const out = writeMarkdown(routine, ["A", "B"]);
+  assert.ok(out.length <= file(count).length + 1);
+  assert.deepEqual(withoutIds(good(out, ["A", "B"])), withoutIds(routine));
+});
+
 test("a flood of problems is cut off", () => {
   const result = readMarkdown(`${EXAMPLE}\n${"junk\n".repeat(5000)}`, PEOPLE);
   assert.ok(!result.ok && result.problems.length === LIMITS.errors);

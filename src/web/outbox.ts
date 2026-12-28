@@ -7,6 +7,8 @@ const PREFIX = "queue:";
 /** Every open tab writes under its own key, so two tabs can't erase each other's edits. */
 const TAB = newId();
 
+const keyOf = (routineId: string): string => `${PREFIX}${routineId}:${TAB}`;
+
 function keysOf(routineId = ""): string[] {
   try {
     return Object.keys(localStorage).filter((key) => key.startsWith(PREFIX + routineId));
@@ -17,7 +19,7 @@ function keysOf(routineId = ""): string[] {
 
 /** Returns false when the browser couldn't store them. */
 export function saveQueue(routineId: string, queue: readonly Batch[]): boolean {
-  const key = `${PREFIX}${routineId}:${TAB}`;
+  const key = keyOf(routineId);
   try {
     if (queue.length) localStorage.setItem(key, JSON.stringify(queue));
     else localStorage.removeItem(key);
@@ -27,19 +29,25 @@ export function saveQueue(routineId: string, queue: readonly Batch[]): boolean {
   }
 }
 
-/** Takes over the edits left by earlier visits. Sending one twice is harmless: each has an id. */
-export function takeQueue(routineId: string): Batch[] {
+/**
+ * Takes over the edits left by earlier visits or by another tab. If two tabs send the same edit
+ * that is harmless: the server knows it by its id.
+ */
+export function takeQueue(routineId: string): { queue: Batch[]; stored: boolean } {
+  const keys = keysOf(routineId);
   const queue: Batch[] = [];
-  for (const key of keysOf(routineId)) {
+  for (const key of keys) {
     try {
-      const stored: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-      if (Array.isArray(stored)) for (const item of stored) queue.push(...readBatch(item));
-      localStorage.removeItem(key);
+      const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+      if (Array.isArray(saved)) for (const item of saved) queue.push(...readBatch(item));
     } catch {
       // Not something this app wrote. Leave it out.
     }
   }
-  return queue;
+  // The old copies only go once the edits are safely under this tab's own key.
+  const stored = saveQueue(routineId, queue);
+  if (stored) for (const key of keys) if (key !== keyOf(routineId)) localStorage.removeItem(key);
+  return { queue, stored };
 }
 
 function readBatch(input: unknown): Batch[] {

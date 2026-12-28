@@ -1,7 +1,7 @@
 // Editing what one person does in one set.
-import { ChangedError, find, type Op } from "../shared/ops.ts";
+import { find, type Op } from "../shared/ops.ts";
 import { checkEntry, formatAmount, formatLoad, LIMITS, type Amount, type AmountUnit, type Entry, type Exercise, type Load, type LoadUnit, type People } from "../shared/verifier.ts";
-import { button, h, icon } from "./dom.ts";
+import { button, h, icon, toast } from "./dom.ts";
 import { choices, form, openSheet, problemText } from "./sheet.ts";
 import type { RoutineStore } from "./store.ts";
 
@@ -35,7 +35,11 @@ function numberInput(id: string, label: string, value: string): HTMLInputElement
 }
 
 type Person = 0 | 1;
-type Reopen = { draft: Entry; message: string };
+type Scope = "one" | "later" | "all";
+type Reopen = { draft: Entry; scope: Scope; both: boolean; all: string[]; message: string };
+
+const describe = (entry: Entry): string => `${formatAmount(entry.amount)}, ${formatLoad(entry.load)}${entry.note ? `, "${entry.note}"` : ""}`;
+const equal = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export function editEntry(store: RoutineStore, exerciseId: string, setId: string, person: Person, people: People, reopen?: Reopen): void {
   const exercise = find(store.view, exerciseId)?.node as Exercise | undefined;
@@ -45,11 +49,12 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
   // What the numbers were when this opened. Saving only changes what is different from this.
   const was = set.entries[person];
   const draft = reopen?.draft ?? was;
-  // The sets the choices below refer to, fixed now in case the other person reorders them.
-  const all = exercise.sets.map((item) => item.id);
+  // The same for every other set that "later" or "all" could change, in the order shown now.
+  const opened = new Map(exercise.sets.map((item) => [item.id, item.entries]));
+  const all = reopen?.all ?? [...opened.keys()];
   let amountUnit: AmountUnit = draft.amount.unit;
   let loadUnit: LoadUnit = draft.load.unit;
-  let scope: "one" | "later" | "all" = "one";
+  let scope: Scope = reopen?.scope ?? "one";
 
   const sheet = openSheet(`${exercise.name}, set ${setIndex + 1}`, (sheet) => {
     const amount = numberInput("amount", "Amount", amountUnit === "skip" ? "" : String(draft.amount.value));
@@ -59,6 +64,7 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
     const note = h("input", { id: "entry-note", type: "text", maxlength: LIMITS.note, autocomplete: "off" });
     note.value = draft.note;
     const both = h("input", { id: "both", type: "checkbox" });
+    both.checked = reopen?.both ?? false;
 
     const amountRow = h("div", { class: "number-row" },
       stepper(amount, () => AMOUNT_STEP[amountUnit], "amount"),
@@ -88,28 +94,43 @@ export function editEntry(store: RoutineStore, exerciseId: string, setId: string
       if (!checked.ok) return sheet.fail(problemText(checked.problems));
       const entry = checked.value;
 
-      const latest = find(store.view, exerciseId)?.node as Exercise | undefined;
-      const now = latest?.sets.find((item) => item.id === setId)?.entries[person];
-      if (!latest || !now) return sheet.fail("This set was deleted.");
-      const wanted = scope === "all" ? all : scope === "later" ? all.slice(setIndex) : [setId];
-      const ops: Op[] = latest.sets.filter((item) => wanted.includes(item.id)).flatMap((item) =>
-        (both.checked ? ([0, 1] as const) : [person]).map((who): Op => {
-          if (item.id === setId && who === person) return { type: "entry", id: item.id, person: who, was, entry };
-          // Only the numbers are copied. Every other set keeps its own note.
-          const current = item.entries[who];
-          return { type: "entry", id: item.id, person: who, was: current, entry: { ...entry, note: current.note } };
-        }));
+      const sets = (find(store.view, exerciseId)?.node as Exercise | undefined)?.sets ?? [];
+      const wanted = scope === "all" ? all : scope === "later" ? all.slice(all.indexOf(setId)) : [setId];
+      const targets = sets.filter((item) => wanted.includes(item.id));
+      if (targets.length === 0) return sheet.fail("This set was deleted.");
+      const ops: Op[] = [];
+      const changed: string[] = [];
+      for (const item of targets) {
+        for (const who of both.checked ? ([0, 1] as const) : [person]) {
+          const before = opened.get(item.id)?.[who] ?? item.entries[who];
+          const main = item.id === setId && who === person;
+          // Only the numbers are copied to other sets. They keep their own notes.
+          const op: Op = { type: "entry", id: item.id, person: who, was: before, entry: main ? entry : { ...entry, note: before.note } };
+          const now = item.entries[who];
+          const clash = (["amount", "load", "note"] as const).some((key) => !equal(op.entry[key], before[key]) && !equal(now[key], before[key]) && !equal(now[key], op.entry[key]));
+          // What a merge would give. Someone skipping while the other sets a load makes no sense.
+          const amountAfter = equal(op.entry.amount, before.amount) ? now.amount : op.entry.amount;
+          const loadAfter = equal(op.entry.load, before.load) ? now.load : op.entry.load;
+          if (clash || (amountAfter.unit === "skip" && loadAfter.unit !== "none")) changed.push(`Set ${sets.indexOf(item) + 1} for ${people[who]} is now ${describe(now)}.`);
+          ops.push(op);
+        }
+      }
+      if (changed.length > 0) {
+        // Show the other person's changes and let this person decide.
+        const now = sets.find((item) => item.id === setId)?.entries[person];
+        if (!now) return sheet.fail("This set was deleted, and others changed. Close this and open another set.");
+        const pick = <K extends keyof Entry>(key: K): Entry[K] => (equal(entry[key], was[key]) ? now[key] : entry[key]);
+        sheet.close();
+        return editEntry(store, exerciseId, setId, person, people, {
+          draft: { amount: pick("amount"), load: pick("load"), note: pick("note") },
+          scope, both: both.checked, all,
+          message: `Changed by someone else while you had this open: ${changed.join(" ")} Save again to use your numbers instead.`,
+        });
+      }
       const problem = store.edit(...ops);
-      if (!problem) return sheet.close();
-      if (problem !== ChangedError.text) return sheet.fail(problem);
-      // Show the other person's change next to what was typed, and let this person decide.
-      const pick = <K extends keyof Entry>(key: K): Entry[K] => (JSON.stringify(entry[key]) === JSON.stringify(was[key]) ? now[key] : entry[key]);
-      const other = `${formatAmount(now.amount)}, ${formatLoad(now.load)}${now.note ? `, "${now.note}"` : ""}`;
+      if (problem) return sheet.fail(problem);
       sheet.close();
-      editEntry(store, exerciseId, setId, person, people, {
-        draft: { amount: pick("amount"), load: pick("load"), note: pick("note") },
-        message: `This set was changed to ${other} while you had it open. Save again to use what you see here instead.`,
-      });
+      if (!targets.some((item) => item.id === setId)) toast("The set you opened was deleted. The other sets were changed.");
     };
 
     return [

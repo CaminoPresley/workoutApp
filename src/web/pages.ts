@@ -1,6 +1,6 @@
 // The smaller pages: the list of routines, uploading a file, the docs and the names.
 import type { State } from "../shared/api.ts";
-import { checkPeople, describeProblem, LIMITS, newId, readMarkdown, type People, type Problem, type Routine } from "../shared/verifier.ts";
+import { checkPeople, describeProblem, LIMITS, mixesUpNames, newId, readMarkdown, type People, type Problem, type Routine } from "../shared/verifier.ts";
 import { client, errorText } from "./client.ts";
 import { docsZip, FOLDER, loadDocs } from "./docs-files.ts";
 import { button, copyText, download, draw, h, icon, plural, toast } from "./dom.ts";
@@ -28,8 +28,7 @@ function namesForm(current: People | null, labels: People, label: string, done: 
   return form(async () => {
     const names = checkPeople(inputs.map((input) => input.value));
     if (!names.ok) return fail(problemText(names.problems));
-    const [first, second] = names.value;
-    if (current && first === current[1] && second === current[0]) return fail("This only swaps the names. Each color's numbers stay where they are, so they would belong to the wrong person.");
+    if (current && mixesUpNames(current, names.value)) return fail("This gives someone the other person's name. Each color's numbers stay where they are, so they would belong to the wrong person.");
     try {
       done(await client.setPeople(current, names.value));
     } catch (error) {
@@ -120,6 +119,9 @@ export async function docsPage(main: HTMLElement, people: People, isCurrent: () 
 
 // ---------------------------------------------------------------- upload
 
+/** The file last sent for import. Sending the same one again after a lost reply reuses its id. */
+let sent: { markdown: string; id: string } | null = null;
+
 export function importPage(main: HTMLElement, people: People): void {
   const result = h("div", { "aria-live": "polite" });
   const text = h("textarea", { id: "paste", rows: 6, spellcheck: "false", autocomplete: "off", on: { input: () => result.replaceChildren() } });
@@ -136,8 +138,11 @@ export function importPage(main: HTMLElement, people: People): void {
   const showPreview = (routine: Routine, markdown: string): void => {
     const create = button("Create routine", async () => {
       create.disabled = true;
+      if (sent?.markdown !== markdown) sent = { markdown, id: routine.id };
       try {
-        location.hash = `#/r/${(await client.import(routine.id, markdown)).routine.id}`;
+        const saved = await client.import(sent.id, markdown);
+        sent = null;
+        location.hash = `#/r/${saved.routine.id}`;
       } catch (error) {
         create.disabled = false;
         toast(errorText(error));

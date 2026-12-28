@@ -230,7 +230,7 @@ test("the same set open on two phones: different parts merge, the same part asks
   await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("160 lb", { timeout: 12_000 });
   await page.getByRole("textbox", { name: "Load", exact: true }).fill("170");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText("changed to 8 reps, 160 lb");
+  await expect(page.getByRole("alert")).toContainText("Set 1 for Alex is now 8 reps, 160 lb");
   await expect(page.getByRole("textbox", { name: "Load", exact: true })).toHaveValue("170");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("170 lb");
@@ -305,4 +305,94 @@ test("a redraw under the finger doesn't swallow the tap", async ({ page }, info)
   await page.waitForTimeout(700);
   await page.mouse.up();
   await expect(cell(page, "Plank", 3, "Alex")).toBeVisible();
+});
+
+test("changing all sets shows what the other person changed first, and keeps the choices", async ({ page, context }, info) => {
+  await importRoutine(page, `Bulk ${info.project.name}`);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await cell(page, "Bench Press", 1, "Alex").click();
+  await page.getByRole("textbox", { name: "Amount", exact: true }).fill("11");
+  await page.getByRole("radio", { name: "All sets" }).check();
+  await page.getByLabel("Also set Sam").check();
+
+  await cell(other, "Bench Press", 2, "Alex").click();
+  await other.getByRole("textbox", { name: "Amount", exact: true }).fill("15");
+  await other.getByRole("textbox", { name: "Top of the range" }).fill("");
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(cell(page, "Bench Press", 2, "Alex")).toContainText("15 reps", { timeout: 12_000 });
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Set 2 for Alex is now 15 reps, 145 lb.");
+  await expect(cell(page, "Bench Press", 2, "Alex")).toContainText("15 reps");
+  await expect(page.getByRole("radio", { name: "All sets" })).toBeChecked();
+  await expect(page.getByLabel("Also set Sam")).toBeChecked();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  for (const [set, person] of [[1, "Alex"], [2, "Alex"], [1, "Sam"], [2, "Sam"]] as const) await expect(cell(page, "Bench Press", set, person)).toContainText("11 reps");
+  await expect(cell(page, "Bench Press", 1, "Sam")).toContainText("Use a spotter");
+  await saved(page);
+});
+
+test("a delete and undo that arrive late don't bring back old numbers", async ({ page, context }, info) => {
+  await importRoutine(page, `Late undo ${info.project.name}`);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await expect(cell(other, "Bench Press", 1, "Alex")).toBeVisible();
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/ops", async (route) => { await held; await route.continue(); });
+  await page.getByRole("button", { name: "Options for Bench Press" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await cell(other, "Bench Press", 1, "Alex").click();
+  await other.getByRole("textbox", { name: "Amount", exact: true }).fill("13");
+  await other.getByRole("button", { name: "Save", exact: true }).click();
+  await saved(other);
+  release();
+  await expect(cell(page, "Bench Press", 1, "Alex")).toContainText("13 reps", { timeout: 12_000 });
+  await saved(page);
+  await other.reload();
+  await expect(cell(other, "Bench Press", 1, "Alex")).toContainText("13 reps");
+});
+
+test("an open menu can't move something past the end", async ({ page, context }, info) => {
+  await importRoutine(page, `Menu ${info.project.name}`);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  const first = (on: Page) => on.getByRole("region").first();
+  await page.getByRole("button", { name: "Options for Plank" }).click();
+  await other.getByRole("button", { name: "Options for Plank" }).click();
+  await other.getByRole("button", { name: "Move up" }).click();
+  await expect(first(page)).toContainText("Plank", { timeout: 12_000 });
+  await page.getByRole("button", { name: "Move up" }).click();
+  await page.keyboard.press("Escape");
+  await saved(page);
+  await expect(first(page)).toContainText("Plank");
+});
+
+test("importing the same text again after a lost reply makes one routine", async ({ page }, info) => {
+  const name = `Lost reply ${info.project.name}`;
+  await start(page);
+  await page.getByRole("link", { name: "Upload a .md file" }).click();
+  await page.getByText("Paste the text instead").click();
+  await page.getByLabel("Routine text").fill(example.replace("Push Pull Legs", name));
+  await page.route("**/api/import*", async (route) => { await route.fetch(); await route.abort(); }, { times: 1 });
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole("button", { name: "Check it" }).click();
+    await page.getByRole("button", { name: "Create routine" }).click();
+    if (i === 0) await expect(page.getByText("Can't reach the site")).toBeVisible();
+  }
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+  await page.getByRole("link", { name: "Back to your routines" }).click();
+  await expect(page.getByRole("link", { name })).toHaveCount(1);
+});
+
+test("deleting the last of many days shows the day that is open now", async ({ page }, info) => {
+  test.skip(info.project.name !== "phone");
+  const legs = example.slice(example.indexOf("### Day: Legs"));
+  await importRoutine(page, "Many days", example + Array.from({ length: 8 }, (_, i) => `\n${legs.replace("Legs", `Extra day ${i + 1}`)}`).join(""));
+  await page.getByRole("button", { name: "Extra day 8", exact: true }).click();
+  await page.getByRole("button", { name: "Options for Extra day 8" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Push", exact: true })).toBeInViewport({ ratio: 1 });
 });

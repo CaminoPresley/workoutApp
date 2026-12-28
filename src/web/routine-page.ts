@@ -32,7 +32,6 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
     dayId = day?.id ?? "";
     localStorage.setItem(memory, `${weekId}/${dayId}`);
     render();
-    showCurrentTabs();
   };
   const showCurrentTabs = (): void => {
     for (const tab of main.querySelectorAll('.strip [aria-current="true"]')) tab.scrollIntoView({ block: "nearest", inline: "center" });
@@ -66,7 +65,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
     const { kind, node, siblings, index, parentId } = found;
     if (kind === "week" && store.view.weeks.length === 1) return toast("A routine needs at least one week.");
     const before = siblings[index + 1]?.id ?? null;
-    if (edit({ type: "remove", id })) toast(`Deleted ${what}.`, { label: "Undo", run: () => void edit({ type: "insert", parentId, before, kind, node }) });
+    if (edit({ type: "remove", id, kind, was: node })) toast(`Deleted ${what}.`, { label: "Undo", run: () => void edit({ type: "insert", parentId, before, kind, node }) });
   };
 
   const duplicate = (id: string): AnyNode | null => {
@@ -90,8 +89,9 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
       };
       const move = (by: number): void => {
         const found = find(store.view, id);
-        const before = found?.siblings[found.index + (by < 0 ? -1 : 2)]?.id ?? null;
-        if (found) edit({ type: "move", id, before });
+        // The other person may have moved it since this menu opened.
+        const canMove = found && found.index + by >= 0 && found.index + by < found.siblings.length;
+        if (canMove) edit({ type: "move", id, before: found.siblings[found.index + (by < 0 ? -1 : 2)]?.id ?? null });
         refresh();
       };
       refresh();
@@ -247,6 +247,7 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
         button([icon("plus")], add, { class: "strip-add", key: `add-${name}`, "aria-label": addLabel })),
       options);
 
+  let shown = "";
   function render(): void {
     const routine = store.view;
     if (store.status === "deleted") {
@@ -292,9 +293,12 @@ export function routinePage(main: HTMLElement, store: RoutineStore, people: Peop
             h("div", { class: "exercises" }, ...day.exercises.map(exerciseBlock)),
             button([icon("plus"), document.createTextNode("Add exercise")], () => addExercise(day), { class: "add", key: "add-exercise" }))
         : h("section", { class: "empty" }, h("h2", {}, "No days yet"), h("p", {}, "Add your first workout day, such as Push or Monday."), week ? button("Add a day", () => addDay(week), { class: "primary", key: "first-day" }) : null));
+    // Another week or day is showing, whether picked here or because the last one was deleted.
+    const now = `${week?.id}/${day?.id}`;
+    if (now !== shown) showCurrentTabs();
+    shown = now;
   }
 
   render();
-  showCurrentTabs();
   store.open(() => redraw(render));
 }

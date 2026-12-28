@@ -28,7 +28,8 @@ export type Op =
   | { type: "entry"; id: string; person: 0 | 1; was: Entry; entry: Entry }
   /** `before` is the neighbor to go in front of. Null, or a neighbor that is gone, means the end. */
   | { type: "insert"; parentId: string; before: string | null; kind: NodeKind; node: AnyNode }
-  | { type: "remove"; id: string }
+  /** `was` is what the person saw. If it has changed since, nothing is deleted, so nothing is lost. */
+  | { type: "remove"; id: string; kind: NodeKind; was: AnyNode }
   | { type: "move"; id: string; before: string | null };
 
 /** Edits sent together. The id lets the server recognize a retry of something it already saved. */
@@ -44,9 +45,13 @@ const KEYS: Record<Op["type"], readonly string[]> = {
   text: ["type", "id", "field", "was", "value"],
   entry: ["type", "id", "person", "was", "entry"],
   insert: ["type", "parentId", "before", "kind", "node"],
-  remove: ["type", "id"],
+  remove: ["type", "id", "kind", "was"],
   move: ["type", "id", "before"],
 };
+
+function isKind(value: unknown): value is NodeKind {
+  return value === "week" || value === "day" || value === "exercise" || value === "set";
+}
 
 function isPlace(value: unknown): value is string | null {
   return value === null || isId(value);
@@ -64,13 +69,18 @@ export function checkOp(input: unknown): Result<Op> {
   if (type === "insert") {
     const { parentId, before, kind } = raw;
     if (!isId(parentId) || !isPlace(before)) return bad("This edit points to an invalid place.");
-    if (kind !== "week" && kind !== "day" && kind !== "exercise" && kind !== "set") return bad("This edit adds an unknown part.");
+    if (!isKind(kind)) return bad("This edit adds an unknown part.");
     const node = checkNode(kind, raw["node"]);
     return node.ok ? { ok: true, value: { type, parentId, before, kind, node: node.value } } : node;
   }
   const id = raw["id"];
   if (!isId(id)) return bad("This edit points to an invalid place.");
-  if (type === "remove") return { ok: true, value: { type, id } };
+  if (type === "remove") {
+    const kind = raw["kind"];
+    if (!isKind(kind)) return bad("This edit deletes an unknown part.");
+    const was = checkNode(kind, raw["was"]);
+    return was.ok ? { ok: true, value: { type, id, kind, was: was.value } } : was;
+  }
   if (type === "move") {
     const before = raw["before"];
     return isPlace(before) ? { ok: true, value: { type, id, before } } : bad("This edit points to an invalid place.");
@@ -162,7 +172,11 @@ function apply(routine: Routine, op: Op): void {
     throw new GoneError("The part you edited was deleted.");
   }
   const { node, siblings, index } = found;
-  if (op.type === "remove") siblings.splice(index, 1);
+  if (op.type === "remove") {
+    // Both sides were rebuilt by the same check, so their fields are in the same order.
+    if (JSON.stringify(node) !== JSON.stringify(op.was)) throw new ChangedError();
+    siblings.splice(index, 1);
+  }
   else if (op.type === "move") {
     if (op.before === op.id) return;
     siblings.splice(index, 1);
@@ -173,11 +187,14 @@ function apply(routine: Routine, op: Op): void {
     if (!("entries" in node)) throw new GoneError("That edit does not fit there.");
     const now = node.entries[op.person];
     // Each part on its own, so a new note and new numbers from two people are both kept.
-    node.entries[op.person] = {
+    const next: Entry = {
       amount: { ...replace(now.amount, op.was.amount, op.entry.amount) },
       load: { ...replace(now.load, op.was.load, op.entry.load) },
       note: replace(now.note, op.was.note, op.entry.note),
     };
+    // One person skipped the set while the other gave it a load.
+    if (next.amount.unit === "skip" && next.load.unit !== "none") throw new ChangedError();
+    node.entries[op.person] = next;
   } else if (op.field === "note") node.note = replace(node.note, op.was, op.value);
   else if ("name" in node) node.name = replace(node.name, op.was, op.value);
   else throw new GoneError("That part has no name to change.");

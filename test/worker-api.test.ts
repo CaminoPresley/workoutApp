@@ -1,6 +1,6 @@
 // Runs the app against a real local D1 database that lives only in memory.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { getPlatformProxy } from "wrangler";
@@ -24,8 +24,10 @@ before(async () => {
   const proxy = await getPlatformProxy<Pick<AppEnv, "DB">>({ configPath: root("wrangler.jsonc"), persist: false, envFiles: [], remoteBindings: false });
   dispose = proxy.dispose;
   env = { DB: proxy.env.DB, ASSETS: { fetch: async () => new Response("page", { headers: { "Cache-Control": "public, max-age=9", ETag: '"1"' } }) } };
-  const sql = await readFile(root("migrations/0001_init.sql"), "utf8");
-  for (const statement of sql.split(";")) if (statement.trim()) await env.DB.prepare(statement).run();
+  for (const file of (await readdir(root("migrations"))).sort()) {
+    const sql = await readFile(root(`migrations/${file}`), "utf8");
+    for (const statement of sql.split(";")) if (statement.trim()) await env.DB.prepare(statement).run();
+  }
   console.error = (...args: unknown[]) => void (logged += `${args.join(" ")}\n`);
 });
 after(async () => {
@@ -118,7 +120,7 @@ describe("normal use", () => {
     assert.equal((await send("DELETE", `/api/routines/${id}`)).status, 204);
     await fails(404, send("DELETE", `/api/routines/${id}`));
     await fails(404, send("GET", `/api/routines/${id}?since=2`));
-    await fails(404, ops(id, [{ type: "remove", id: newId() }]));
+    await fails(404, ops(id, [{ type: "move", id: newId(), before: null }]));
   });
 
   test("import needs names first, then saves the file and counts all its days", async () => {
@@ -267,8 +269,8 @@ describe("hostile requests", () => {
     const good = JSON.stringify({ type: "insert", parentId: item.id, before: null, kind: "set", node: set() });
     const badOps = [
       "null", "[]", "{}", '{"type":"constructor","id":"x"}', '{"type":"__proto__"}',
-      `{"type":"remove","id":"${item.id}","__proto__":{"x":1}}`,
-      `{"type":"remove","id":"${item.id}","extra":1}`,
+      `{"type":"move","id":"${item.id}","before":null,"__proto__":{"x":1}}`,
+      `{"type":"move","id":"${item.id}","before":null,"extra":1}`,
       `{"type":"text","id":"${item.id}","field":"__proto__","was":"","value":"x"}`,
       `{"type":"text","id":"${item.id}","field":"id","was":"","value":"x"}`,
       `{"type":"move","id":"${item.id}","before":"../x"}`,
@@ -285,7 +287,7 @@ describe("hostile requests", () => {
       await fails(400, send("POST", `/api/routines/${id}/ops`, { body }));
     }
     for (const list of [null, {}, [], "x", { length: 1 }]) await fails(400, ops(id, list));
-    for (const batch of [null, "", "a,b", "x".repeat(25), 5]) await fails(400, ops(id, [{ type: "remove", id: item.id }], batch));
+    for (const batch of [null, "", "a,b", "x".repeat(25), 5]) await fails(400, ops(id, [{ type: "move", id: item.id, before: null }], batch));
     await fails(400, upload("x", "text/markdown", "a%27b"));
     assert.deepEqual(await load(id), before);
     assert.equal(({} as Record<string, unknown>)["admin"] ?? ({} as Record<string, unknown>)["x"], undefined);
@@ -380,9 +382,10 @@ describe("two people at once", () => {
   test("a retry after a lost reply does nothing twice", async () => {
     const { id, exercise: item, day } = await createFull();
     const batch = newId();
-    const mine = [{ type: "text", id, field: "note", was: "", value: "mine" }, { type: "insert", parentId: day, before: null, kind: "exercise", node: exercise() }] as Op[];
+    const added = exercise();
+    const mine = [{ type: "text", id, field: "note", was: "", value: "mine" }, { type: "insert", parentId: day, before: null, kind: "exercise", node: added }] as Op[];
     await ok(ops(id, mine, batch));
-    await ok(ops(id, [{ type: "text", id, field: "note", was: "mine", value: "theirs" }, { type: "remove", id: (mine[1] as { node: Exercise }).node.id }]));
+    await ok(ops(id, [{ type: "text", id, field: "note", was: "mine", value: "theirs" }, { type: "remove", id: added.id, kind: "exercise", was: added }]));
     const now = await load(id);
     assert.deepEqual(await ok<Saved>(ops(id, mine, batch)), now);
     assert.deepEqual([now.routine.note, now.routine.weeks[0]!.days[0]!.exercises.map((e) => e.id)], ["theirs", [item.id]]);
@@ -398,7 +401,7 @@ describe("two people at once", () => {
     await ok(setPeople());
     await ok(setPeople()); // a retry
     await fails(409, setPeople(["Someone", "Else"]));
-    await fails(400, setPeople(["Ben", "Ann"], PEOPLE));
+    for (const names of [["Ben", "Ann"], ["ben", "ANN"], ["Ben", "Cy"], ["Cy", "ann"]]) await fails(400, setPeople(names, PEOPLE));
     await ok(setPeople(["Anna", "Ben"], PEOPLE));
     await fails(409, setPeople(["Ann", "Benny"], PEOPLE));
     assert.deepEqual((await state()).people, ["Anna", "Ben"]);
@@ -442,7 +445,7 @@ describe("two people at once", () => {
 
   test("editing a part someone deleted is 409 and saves none of the request", async () => {
     const { id, exercise: item } = await createFull();
-    await ok(ops(id, [{ type: "remove", id: item.id }]));
+    await ok(ops(id, [{ type: "remove", id: item.id, kind: "exercise", was: item }]));
     await fails(409, ops(id, [{ type: "text", id, field: "name", was: "Legs", value: "New" }, { type: "text", id: item.id, field: "name", was: "Squat", value: "Gone" }]));
     assert.equal((await load(id)).routine.name, "Legs");
   });
